@@ -33,6 +33,7 @@ pub(crate) fn build(url: &str, tools: &[Value]) -> Result<Snapshot> {
         resources: BTreeMap::new(),
         prompts: BTreeMap::new(),
         events: BTreeMap::new(),
+        skills: None,
     })
 }
 

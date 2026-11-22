@@ -1306,3 +1306,58 @@ fn event_churn_leaves_the_contract_digest_alone() {
             .contains("events")
     );
 }
+
+#[test]
+fn skill_drift_names_the_files_and_preserves_legacy_snapshots() {
+    use crate::{ChangeKind, to_markdown};
+    let uri = "skill://review/SKILL.md";
+    let legacy = Snapshot::default();
+    assert!(!legacy.digest_source().contains("\"skills\""));
+    let mut before = legacy.clone();
+    let mut after = legacy.clone();
+    before.skills.get_or_insert_default().insert(
+        uri.into(),
+        json!({"frontmatter":{"name":"review"}, "resources":{
+            (uri): {"digest":"old","size":12}, "skill://review/old.md":{"digest":"old","size":1}
+        }}),
+    );
+    after.skills.get_or_insert_default().insert(
+        uri.into(),
+        json!({"frontmatter":{"name":"review"}, "resources":{
+            (uri): {"digest":"new","size":12}, "skill://review/new.md":{"digest":"new","size":1}
+        }}),
+    );
+    let mut unobserved = legacy.clone();
+    unobserved.capabilities = json!({"extensions":{"io.modelcontextprotocol/skills":{}}});
+    assert!(diff(&unobserved, &after).skills.is_empty());
+    let changes = diff(&before, &after);
+    assert_eq!(changes.instruction_rewrites(), vec![uri]);
+    assert_eq!(changes.confirmed_breaking_items(), vec![uri]);
+    let ItemChange::Modified { fields, .. } = &changes.skills[0] else {
+        panic!("expected modified skill")
+    };
+    assert_eq!(
+        fields
+            .iter()
+            .map(|f| (f.path.as_str(), f.kind))
+            .collect::<Vec<_>>(),
+        vec![
+            (uri, ChangeKind::Changed),
+            ("skill://review/new.md", ChangeKind::Added),
+            ("skill://review/old.md", ChangeKind::Removed),
+        ]
+    );
+    assert!(to_markdown(&changes, "").contains("## Skills"));
+    assert_eq!(
+        diff(&after, &legacy).unconfirmed_breaking_items(),
+        vec![uri]
+    );
+    let mut dynamic = after.clone();
+    dynamic.skills.as_mut().unwrap().get_mut(uri).unwrap()["resources"] = json!("dynamic");
+    assert_eq!(diff(&after, &dynamic).severity(), Some(Severity::Breaking));
+    assert_eq!(
+        diff(&dynamic, &after).severity(),
+        Some(Severity::Compatible)
+    );
+    assert!(diff(&dynamic, &dynamic).is_empty());
+}

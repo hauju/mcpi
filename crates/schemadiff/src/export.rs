@@ -44,6 +44,7 @@ pub fn to_markdown(diff: &SnapshotDiff, subtitle: &str) -> String {
     group(&mut out, "Resources", &diff.resources);
     group(&mut out, "Prompts", &diff.prompts);
     group(&mut out, "Events", &diff.events);
+    group(&mut out, "Skills", &diff.skills);
 
     if !diff.capabilities.is_empty() {
         out.push_str("\n## Capabilities\n\n");
