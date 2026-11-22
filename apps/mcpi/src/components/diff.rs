@@ -276,6 +276,7 @@ pub fn DiffDrawer() -> Element {
                     Group { title: "Resources", changes: diff.resources.clone() }
                     Group { title: "Prompts", changes: diff.prompts.clone() }
                     Group { title: "Events", changes: diff.events.clone() }
+                    Group { title: "Skills", changes: diff.skills.clone() }
 
                     if !diff.capabilities.is_empty() {
                         section { class: "space-y-2",

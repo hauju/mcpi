@@ -60,6 +60,10 @@ pub struct FieldChange {
     pub note: String,
     pub before: Option<Value>,
     pub after: Option<Value>,
+    /// The engine could not read this change, so `severity` leans breaking
+    /// rather than stay quiet. See [`SnapshotDiff::unconfirmed_breaking_items`].
+    #[serde(default)]
+    pub unanalysed: bool,
 }
 
 impl FieldChange {
@@ -82,6 +86,7 @@ impl FieldChange {
             note: note.into(),
             before: before.cloned(),
             after: after.cloned(),
+            unanalysed: false,
         }
     }
 }
@@ -119,6 +124,17 @@ impl ItemChange {
                 .map(|f| f.severity)
                 .max()
                 .unwrap_or(Severity::Cosmetic),
+        }
+    }
+
+    /// Every breaking field is one the engine could not read.
+    fn breaks_only_unanalysed(&self) -> bool {
+        match self {
+            Self::Modified { fields, .. } => fields
+                .iter()
+                .filter(|f| f.severity == Severity::Breaking)
+                .all(|f| f.unanalysed),
+            Self::Added { .. } | Self::Removed { .. } => false,
         }
     }
 }
@@ -173,6 +189,10 @@ pub struct Snapshot {
     /// phantom contract change on its next connect.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub events: BTreeMap<String, Value>,
+    /// An observed listing, keyed by skill URI. Files are keyed by URI or marked dynamic.
+    /// Older snapshots omit this even when the server advertised skills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<BTreeMap<String, Value>>,
 }
 
 impl Snapshot {
@@ -188,6 +208,44 @@ impl Snapshot {
             .expect("Snapshot holds only JSON-representable types, so this cannot fail");
         canonical_json(&value)
     }
+
+    /// [`Self::digest_source`] minus what moves without the contract moving:
+    /// the `server_version` string, each item's `_meta`, and the order of
+    /// value lists inside tool schemas.
+    ///
+    /// For a store that should keep one row per contract change rather than
+    /// one per deploy. Every exclusion is something [`diff`] already ignores
+    /// or calls cosmetic, and only at the places its walker reaches — so two
+    /// snapshots with one contract digest never differ by a breaking,
+    /// compatible, or instruction change. A `_meta` *property* of an input
+    /// schema, or an `enum` inside a real `oneOf`, still moves the digest.
+    pub fn contract_digest_source(&self) -> String {
+        let mut value = serde_json::to_value(self)
+            .expect("Snapshot holds only JSON-representable types, so this cannot fail");
+        let Value::Object(map) = &mut value else {
+            unreachable!("Snapshot serializes to an object");
+        };
+        map.remove("server_version");
+        for kind in ["tools", "resources", "prompts", "events", "skills"] {
+            let Some(Value::Object(items)) = map.get_mut(kind) else {
+                continue;
+            };
+            for item in items.values_mut().filter_map(Value::as_object_mut) {
+                item.remove("_meta");
+                let schemas: &[&str] = match kind {
+                    "tools" => &["inputSchema", "outputSchema"],
+                    "events" => &["inputSchema", "payloadSchema"],
+                    _ => &[],
+                };
+                for key in schemas {
+                    if let Some(schema) = item.get_mut(*key) {
+                        schema::normalize(schema);
+                    }
+                }
+            }
+        }
+        canonical_json(&value)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -197,6 +255,8 @@ pub struct SnapshotDiff {
     pub prompts: Vec<ItemChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<ItemChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<ItemChange>,
     pub capabilities: Vec<FieldChange>,
     /// `(before, after)` when the negotiated protocol version moved.
     pub protocol_version: Option<(String, String)>,
@@ -210,6 +270,7 @@ impl SnapshotDiff {
             && self.resources.is_empty()
             && self.prompts.is_empty()
             && self.events.is_empty()
+            && self.skills.is_empty()
             && self.capabilities.is_empty()
             && self.protocol_version.is_none()
             && self.server_version.is_none()
@@ -225,6 +286,7 @@ impl SnapshotDiff {
             .chain(&self.resources)
             .chain(&self.prompts)
             .chain(&self.events)
+            .chain(&self.skills)
             .map(ItemChange::severity)
             .chain(self.capabilities.iter().map(|f| f.severity))
             .max()
@@ -238,6 +300,7 @@ impl SnapshotDiff {
             .chain(&self.resources)
             .chain(&self.prompts)
             .chain(&self.events)
+            .chain(&self.skills)
         {
             counts.add(item.severity());
         }
@@ -263,6 +326,7 @@ impl SnapshotDiff {
     /// whether an edit was innocent, and every consumer of this — the site
     /// included — must say what changed and never that a server is malicious.
     ///
+    /// A changed digest for the skill entry point also signals revised instructions.
     /// Only `Changed` counts. A tool that gains a description it never had
     /// reads as `Added`, and a first description is documentation, not a
     /// rewrite.
@@ -282,6 +346,19 @@ impl SnapshotDiff {
                     .then_some(name.as_str()),
                 ItemChange::Added { .. } | ItemChange::Removed { .. } => None,
             })
+            .chain(self.skills.iter().filter_map(|item| match item {
+                ItemChange::Modified { name, fields }
+                    if fields.iter().any(|field| {
+                        field.kind == ChangeKind::Changed
+                            && field.path == *name
+                            && field.before.as_ref().and_then(|v| v.get("digest"))
+                                != field.after.as_ref().and_then(|v| v.get("digest"))
+                    }) =>
+                {
+                    Some(name.as_str())
+                }
+                _ => None,
+            }))
             .collect()
     }
 
@@ -292,6 +369,45 @@ impl SnapshotDiff {
             .chain(&self.resources)
             .chain(&self.prompts)
             .chain(&self.events)
+            .chain(&self.skills)
+            .filter(|i| i.severity() == Severity::Breaking)
+            .map(ItemChange::name)
+            .collect()
+    }
+
+    /// The part of [`Self::breaking_items`] this diff can prove.
+    pub fn confirmed_breaking_items(&self) -> Vec<&str> {
+        self.breaking_by_confirmation(false)
+    }
+
+    /// The part of [`Self::breaking_items`] this diff cannot prove: a composed
+    /// schema the engine does not analyse, or a removed resource.
+    ///
+    /// Deliberately not a severity, for the same reason as
+    /// [`Self::instruction_rewrites`]. `Breaking` stays the answer for anything
+    /// that must not pass silently, so CI still fails on these. This answers a
+    /// different question, "can we state this publicly as fact". A resource
+    /// list is data, so a removal is usually a row going away, and a changed
+    /// `oneOf` may only have widened. Either can still break a caller, so a
+    /// consumer must say these need review and never that they are safe.
+    pub fn unconfirmed_breaking_items(&self) -> Vec<&str> {
+        self.breaking_by_confirmation(true)
+    }
+
+    fn breaking_by_confirmation(&self, unconfirmed: bool) -> Vec<&str> {
+        let contract = |item: &&ItemChange| item.breaks_only_unanalysed() == unconfirmed;
+        let resource = |item: &&ItemChange| {
+            (item.breaks_only_unanalysed() || matches!(item, ItemChange::Removed { .. }))
+                == unconfirmed
+        };
+        self.tools
+            .iter()
+            .filter(contract)
+            .chain(self.resources.iter().filter(resource))
+            .chain(self.prompts.iter().filter(contract))
+            .chain(self.events.iter().filter(contract))
+            // A skill may still be available by URI after leaving the listing.
+            .chain(self.skills.iter().filter(resource))
             .filter(|i| i.severity() == Severity::Breaking)
             .map(ItemChange::name)
             .collect()
@@ -300,11 +416,29 @@ impl SnapshotDiff {
 
 /// Compare two snapshots of the same server.
 pub fn diff(before: &Snapshot, after: &Snapshot) -> SnapshotDiff {
+    let empty = BTreeMap::new();
+    // First observation of a previously advertised extension establishes its baseline.
+    let unobserved = |s: &Snapshot| {
+        s.skills.is_none()
+            && s.capabilities["extensions"]
+                .get("io.modelcontextprotocol/skills")
+                .is_some()
+    };
+    let skills = if unobserved(before) || unobserved(after) {
+        Vec::new()
+    } else {
+        diff_items(
+            before.skills.as_ref().unwrap_or(&empty),
+            after.skills.as_ref().unwrap_or(&empty),
+            diff_skill,
+        )
+    };
     SnapshotDiff {
         tools: diff_items(&before.tools, &after.tools, diff_tool),
         resources: diff_items(&before.resources, &after.resources, diff_resource),
         prompts: diff_items(&before.prompts, &after.prompts, diff_prompt),
         events: diff_items(&before.events, &after.events, diff_event),
+        skills,
         capabilities: diff_capabilities(&before.capabilities, &after.capabilities),
         protocol_version: pair(&before.protocol_version, &after.protocol_version),
         server_version: pair(&before.server_version, &after.server_version),
@@ -462,6 +596,62 @@ fn diff_event(before: &Value, after: &Value) -> Vec<FieldChange> {
     }
 
     out
+}
+
+fn diff_skill(before: &Value, after: &Value) -> Vec<FieldChange> {
+    let mut fields = Vec::new();
+    if before["frontmatter"] != after["frontmatter"] {
+        fields.push(FieldChange::new(
+            "frontmatter",
+            Severity::Compatible,
+            "advertised skill metadata changed",
+            before.get("frontmatter"),
+            after.get("frontmatter"),
+        ));
+    }
+    let (old, new) = (&before["resources"], &after["resources"]);
+    if let (Some(old_files), Some(new_files)) = (old.as_object(), new.as_object()) {
+        let uris: std::collections::BTreeSet<_> =
+            old_files.keys().chain(new_files.keys()).collect();
+        for uri in uris {
+            let (b, a) = (old_files.get(uri), new_files.get(uri));
+            if b == a {
+                continue;
+            }
+            let (severity, note) = match (b, a) {
+                (_, None) => (Severity::Breaking, "file removed from the skill manifest"),
+                (None, _) => (Severity::Compatible, "file added to the skill manifest"),
+                (Some(b), Some(a)) if b["digest"] == a["digest"] => {
+                    (Severity::Compatible, "advertised file size changed")
+                }
+                _ => (
+                    Severity::Compatible,
+                    "file digest changed and requires fresh approval",
+                ),
+            };
+            fields.push(FieldChange::new(uri, severity, note, b, a));
+        }
+    } else if old != new {
+        let (severity, note) = if new == "dynamic" {
+            (
+                Severity::Breaking,
+                "skill now serves dynamic content without a verifiable manifest",
+            )
+        } else {
+            (
+                Severity::Compatible,
+                "skill now publishes a verifiable file manifest",
+            )
+        };
+        fields.push(FieldChange::new(
+            "resources",
+            severity,
+            note,
+            Some(old),
+            Some(new),
+        ));
+    }
+    fields
 }
 
 fn diff_resource(before: &Value, after: &Value) -> Vec<FieldChange> {

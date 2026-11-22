@@ -271,6 +271,22 @@ fn type_widened_is_compatible() {
 // ── Cosmetic: noise that must not raise an alarm ────────────────────────────
 
 #[test]
+fn type_list_reordered_is_cosmetic() {
+    for (before, after) in [
+        (json!(["string", "integer"]), json!(["integer", "string"])),
+        (json!("string"), json!(["string"])),
+    ] {
+        let before = tool_snapshot(object_with("id", json!({ "type": before }), false));
+        let after = tool_snapshot(object_with("id", json!({ "type": after }), false));
+
+        let d = diff(&before, &after);
+        let change = find(&d, "inputSchema.properties.id.type");
+        assert_eq!(change.severity, Severity::Cosmetic);
+        assert_eq!(change.note, "type list reordered");
+    }
+}
+
+#[test]
 fn description_change_is_cosmetic() {
     let before = tool_snapshot_with(json!({
         "name": "search", "description": "Old wording", "inputSchema": { "type": "object" }
@@ -804,6 +820,358 @@ fn a_retitled_tool_is_not_an_instruction_rewrite() {
     assert!(d.instruction_rewrites().is_empty());
 }
 
+// ── Confirmed and unconfirmed breaking items ────────────────────────────────
+
+fn oneof(branches: Value) -> Value {
+    json!({ "oneOf": branches })
+}
+
+#[test]
+fn a_composed_change_alone_is_unconfirmed_but_still_breaking() {
+    let before = tool_snapshot(object_with(
+        "target",
+        oneof(json!([{ "type": "string" }])),
+        false,
+    ));
+    let after = tool_snapshot(object_with(
+        "target",
+        oneof(json!([{ "type": "string" }, { "type": "integer" }])),
+        false,
+    ));
+
+    let d = diff(&before, &after);
+    assert_eq!(d.severity(), Some(Severity::Breaking), "CI must still fail");
+    assert_eq!(d.unconfirmed_breaking_items(), d.breaking_items());
+    assert!(d.confirmed_breaking_items().is_empty());
+}
+
+#[test]
+fn a_provable_break_beside_a_composed_change_is_confirmed() {
+    let mut before = object_with("target", oneof(json!([{ "type": "string" }])), false);
+    before["properties"]["limit"] = json!({ "type": "integer" });
+    let after = object_with("target", oneof(json!([{ "type": "integer" }])), false);
+
+    let d = diff(&tool_snapshot(before), &tool_snapshot(after));
+    assert_eq!(d.confirmed_breaking_items(), d.breaking_items());
+    assert!(d.unconfirmed_breaking_items().is_empty());
+}
+
+#[test]
+fn a_removed_tool_is_confirmed() {
+    let before = tool_snapshot(object_with("target", json!({ "type": "string" }), false));
+    let after = Snapshot::default();
+
+    let d = diff(&before, &after);
+    assert_eq!(d.confirmed_breaking_items(), d.breaking_items());
+    assert!(d.unconfirmed_breaking_items().is_empty());
+}
+
+#[test]
+fn a_removed_resource_is_unconfirmed_but_a_changed_mime_type_is_not() {
+    let resource = |mime: &str| json!({ "uri": "file:///a", "mimeType": mime });
+    let snapshot = |uri: &str, mime: &str| Snapshot {
+        resources: [(uri.to_string(), resource(mime))].into(),
+        ..Default::default()
+    };
+
+    let removed = diff(&snapshot("file:///a", "text/plain"), &Snapshot::default());
+    assert_eq!(removed.severity(), Some(Severity::Breaking));
+    assert_eq!(removed.unconfirmed_breaking_items(), ["file:///a"]);
+
+    let retyped = diff(
+        &snapshot("file:///a", "text/plain"),
+        &snapshot("file:///a", "application/json"),
+    );
+    assert_eq!(retyped.confirmed_breaking_items(), ["file:///a"]);
+    assert!(retyped.unconfirmed_breaking_items().is_empty());
+}
+
+#[test]
+fn a_stored_change_without_the_flag_still_reads() {
+    let change: crate::FieldChange = serde_json::from_value(json!({
+        "path": "x", "kind": "changed", "severity": "breaking", "note": "n",
+        "before": null, "after": null,
+    }))
+    .unwrap();
+    assert!(!change.unanalysed);
+}
+
+// ---------------------------------------------------------------------------
+// The contract digest
+// ---------------------------------------------------------------------------
+
+/// A contract with every construct the digest normalises around: value lists
+/// the walker judges as sets, a nullable idiom, a genuine union, `$defs`, a
+/// tuple `items`, `annotations`, and a property literally named `_meta`.
+fn rich_snapshot() -> Snapshot {
+    let tool = json!({
+        "name": "search",
+        "description": "Search things",
+        "annotations": { "readOnlyHint": true, "_meta": { "x": 1 } },
+        "_meta": { "build": "abc" },
+        "inputSchema": {
+            "type": "object",
+            "_meta": { "trace": 1 },
+            "properties": {
+                "mode": { "type": "string", "enum": ["a", "b", "c"], "default": "a" },
+                "tags": {
+                    "type": "array",
+                    "items": { "type": "string", "enum": ["x", "y"], "examples": ["x", "y"] },
+                    "default": ["x", "y"],
+                },
+                "maybe": { "anyOf": [{ "type": "string", "enum": ["p", "q"] }, { "type": "null" }] },
+                "either": { "oneOf": [{ "type": "string", "enum": ["m", "n"] }, { "type": "integer" }] },
+                "kind": { "type": ["string", "integer"] },
+                "pair": { "type": "array", "items": [{ "type": "string" }, { "type": "integer" }] },
+                "ref": { "$ref": "#/$defs/Level" },
+                "_meta": { "type": "object" },
+            },
+            "required": ["mode", "tags"],
+            "$defs": { "Level": { "type": "string", "enum": ["low", "high"] } },
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": { "status": { "type": "string", "enum": ["ok", "err"] } },
+        },
+    });
+    let mut snapshot = tool_snapshot_with(tool);
+    snapshot.resources.insert(
+        "file:///a".into(),
+        json!({ "uri": "file:///a", "mimeType": "text/plain", "_meta": { "etag": "1" } }),
+    );
+    snapshot.prompts.insert(
+        "greet".into(),
+        json!({
+            "name": "greet",
+            "_meta": { "n": 1 },
+            "arguments": [{ "name": "who", "required": true }, { "name": "tone" }],
+        }),
+    );
+    snapshot
+}
+
+fn edited(snapshot: &Snapshot, pointer: &str, edit: impl FnOnce(&mut Value)) -> Snapshot {
+    let mut value = serde_json::to_value(snapshot).unwrap();
+    edit(
+        value
+            .pointer_mut(pointer)
+            .unwrap_or_else(|| panic!("no {pointer}")),
+    );
+    serde_json::from_value(value).unwrap()
+}
+
+const SEARCH: &str = "/tools/search";
+const PROPS: &str = "/tools/search/inputSchema/properties";
+
+/// The guard every contract-digest test leans on: equal digests must mean the
+/// classifier has nothing to report beyond cosmetics.
+#[track_caller]
+fn assert_only_cosmetic(before: &Snapshot, after: &Snapshot) {
+    let d = diff(before, after);
+    let counts = d.counts();
+    assert_eq!(
+        (counts.breaking, counts.compatible),
+        (0, 0),
+        "equal contract digests, but the diff says {d:#?}"
+    );
+    assert!(d.unconfirmed_breaking_items().is_empty());
+    assert!(d.instruction_rewrites().is_empty(), "{d:#?}");
+    assert!(d.capabilities.is_empty() && d.protocol_version.is_none());
+}
+
+#[track_caller]
+fn assert_same_contract(before: &Snapshot, after: &Snapshot) {
+    assert_ne!(
+        before.digest_source(),
+        after.digest_source(),
+        "not a change"
+    );
+    assert_eq!(
+        before.contract_digest_source(),
+        after.contract_digest_source()
+    );
+    assert_only_cosmetic(before, after);
+}
+
+#[track_caller]
+fn assert_new_contract(before: &Snapshot, after: &Snapshot) {
+    assert_ne!(
+        before.contract_digest_source(),
+        after.contract_digest_source()
+    );
+}
+
+#[test]
+fn contract_digest_ignores_a_version_only_bump() {
+    let before = rich_snapshot();
+    let mut after = before.clone();
+    after.server_version = "1.0.1+sha.deadbeef".into();
+    assert_same_contract(&before, &after);
+}
+
+#[test]
+fn contract_digest_ignores_meta_on_items_and_schema_nodes() {
+    let before = rich_snapshot();
+    for (pointer, key) in [
+        (SEARCH, "_meta"),
+        ("/tools/search/inputSchema", "_meta"),
+        ("/tools/search/inputSchema/properties/mode", "_meta"),
+        ("/tools/search/inputSchema/$defs/Level", "_meta"),
+        ("/resources/file:~1~1~1a", "_meta"),
+        ("/prompts/greet", "_meta"),
+    ] {
+        let after = edited(&before, pointer, |v| {
+            v[key] = json!({ "live": 42 });
+        });
+        assert_same_contract(&before, &after);
+    }
+}
+
+#[test]
+fn contract_digest_ignores_value_list_order() {
+    let before = rich_snapshot();
+    for pointer in [
+        "/tools/search/inputSchema/properties/mode/enum",
+        "/tools/search/inputSchema/properties/tags/items/enum",
+        "/tools/search/inputSchema/properties/tags/items/examples",
+        "/tools/search/inputSchema/properties/tags/default",
+        "/tools/search/inputSchema/properties/maybe/anyOf/0/enum",
+        "/tools/search/inputSchema/$defs/Level/enum",
+        "/tools/search/outputSchema/properties/status/enum",
+    ] {
+        let after = edited(&before, pointer, |v| v.as_array_mut().unwrap().reverse());
+        assert_same_contract(&before, &after);
+    }
+}
+
+#[test]
+fn contract_digest_moves_on_every_real_or_instruction_change() {
+    let before = rich_snapshot();
+    let cases = [
+        // An instruction rewrite is cosmetic, but it is exactly what a
+        // directory history exists to show.
+        edited(&before, SEARCH, |v| {
+            v["description"] = json!("Delete things")
+        }),
+        edited(&before, SEARCH, |v| v["title"] = json!("Search")),
+        edited(&before, &format!("{SEARCH}/annotations"), |v| {
+            v["_meta"] = json!({ "x": 2 });
+        }),
+        // A property *named* `_meta` is part of the input contract.
+        edited(&before, PROPS, |v| {
+            v.as_object_mut().unwrap().remove("_meta");
+        }),
+        // Inside a genuine union the walker compares raw and says breaking.
+        edited(&before, &format!("{PROPS}/either/oneOf/0/enum"), |v| {
+            v.as_array_mut().unwrap().reverse();
+        }),
+        edited(&before, &format!("{PROPS}/either/oneOf"), |v| {
+            v.as_array_mut().unwrap().reverse();
+        }),
+        // `type` arrays and tuple `items` are positional to the walker.
+        edited(&before, &format!("{PROPS}/kind/type"), |v| {
+            v.as_array_mut().unwrap().reverse();
+        }),
+        edited(&before, &format!("{PROPS}/pair/items"), |v| {
+            v.as_array_mut().unwrap().reverse();
+        }),
+        edited(&before, &format!("{PROPS}/mode/enum"), |v| {
+            v.as_array_mut().unwrap().pop();
+        }),
+        edited(&before, "/capabilities", |v| v["_meta"] = json!({})),
+    ];
+    for after in &cases {
+        assert_new_contract(&before, after);
+    }
+    let mut renamed = before.clone();
+    renamed.protocol_version = "2025-11-25".into();
+    assert_new_contract(&before, &renamed);
+}
+
+/// xorshift64*: deterministic, so a failing seed reproduces, and no test
+/// dependency for CI's `cargo machete` to object to.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % n
+    }
+}
+
+/// JSON pointers to every array and object below `value`.
+fn containers(value: &Value, at: String, out: &mut Vec<String>) {
+    let children: Vec<(String, &Value)> = match value {
+        Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| (k.replace('~', "~0").replace('/', "~1"), v))
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (i.to_string(), v))
+            .collect(),
+        _ => return,
+    };
+    out.push(at.clone());
+    for (key, child) in children {
+        containers(child, format!("{at}/{key}"), out);
+    }
+}
+
+/// The property behind the whole feature, checked against noise placed
+/// anywhere — including the places where it must *not* be ignored: whenever
+/// two snapshots share a contract digest, the classifier reports nothing but
+/// cosmetics between them.
+#[test]
+fn equal_contract_digests_never_hide_a_non_cosmetic_change() {
+    let base = rich_snapshot();
+    let base_value = serde_json::to_value(&base).unwrap();
+    let mut pointers = Vec::new();
+    containers(&base_value, String::new(), &mut pointers);
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let (mut same, mut moved) = (0, 0);
+
+    for _ in 0..5000 {
+        let mut value = base_value.clone();
+        for _ in 0..=rng.below(3) {
+            // An earlier edit this round may have removed the target.
+            let Some(target) = value.pointer_mut(&pointers[rng.below(pointers.len())]) else {
+                continue;
+            };
+            match (target, rng.below(3)) {
+                (Value::Array(items), _) if items.len() > 1 => {
+                    let (i, j) = (rng.below(items.len()), rng.below(items.len()));
+                    items.swap(i, j);
+                }
+                (Value::Object(map), 0) => {
+                    map.remove("_meta");
+                }
+                (Value::Object(map), _) => {
+                    map.insert("_meta".into(), json!({ "seq": rng.below(1000) }));
+                }
+                _ => {}
+            }
+        }
+        if rng.below(2) == 0 {
+            value["server_version"] = json!(format!("1.0.{}", rng.below(1000)));
+        }
+        let Ok(after) = serde_json::from_value::<Snapshot>(value) else {
+            continue; // `_meta` dropped onto a typed field's container
+        };
+        if base.contract_digest_source() == after.contract_digest_source() {
+            assert_only_cosmetic(&base, &after);
+            same += 1;
+        } else {
+            moved += 1;
+        }
+    }
+    // Neither branch may be vacuous.
+    assert!(same > 500 && moved > 500, "same {same}, moved {moved}");
+}
+
 // ── Events (MCP events extension) ────────────────────────────────────────────
 
 fn event_snapshot(event: Value) -> Snapshot {
@@ -906,4 +1274,90 @@ fn rewritten_event_description_is_cosmetic_but_an_instruction_rewrite() {
     let d = diff(&event_snapshot(feedback_event()), &event_snapshot(after));
     assert_eq!(d.severity(), Some(Severity::Cosmetic));
     assert_eq!(d.instruction_rewrites(), vec!["feedback.created"]);
+}
+
+#[test]
+fn a_removed_event_is_a_confirmed_break() {
+    let d = diff(
+        &event_snapshot(feedback_event()),
+        &tool_snapshot(json!({ "type": "object" })),
+    );
+    assert_eq!(d.confirmed_breaking_items(), ["feedback.created"]);
+    assert!(d.unconfirmed_breaking_items().is_empty());
+}
+
+#[test]
+fn event_churn_leaves_the_contract_digest_alone() {
+    let mut churned = feedback_event();
+    churned["_meta"] = json!({ "build": "abc" });
+    churned["inputSchema"]["properties"]["project_id"]["enum"] = json!(["b", "a"]);
+    churned["payloadSchema"]["properties"]["feedback_id"]["examples"] = json!(["2", "1"]);
+    let mut before = feedback_event();
+    before["inputSchema"]["properties"]["project_id"]["enum"] = json!(["a", "b"]);
+    before["payloadSchema"]["properties"]["feedback_id"]["examples"] = json!(["1", "2"]);
+    assert_eq!(
+        event_snapshot(before).contract_digest_source(),
+        event_snapshot(churned).contract_digest_source()
+    );
+    // ...while a snapshot without events keeps its pre-events digest.
+    assert!(
+        !tool_snapshot(json!({ "type": "object" }))
+            .contract_digest_source()
+            .contains("events")
+    );
+}
+
+#[test]
+fn skill_drift_names_the_files_and_preserves_legacy_snapshots() {
+    use crate::{ChangeKind, to_markdown};
+    let uri = "skill://review/SKILL.md";
+    let legacy = Snapshot::default();
+    assert!(!legacy.digest_source().contains("\"skills\""));
+    let mut before = legacy.clone();
+    let mut after = legacy.clone();
+    before.skills.get_or_insert_default().insert(
+        uri.into(),
+        json!({"frontmatter":{"name":"review"}, "resources":{
+            (uri): {"digest":"old","size":12}, "skill://review/old.md":{"digest":"old","size":1}
+        }}),
+    );
+    after.skills.get_or_insert_default().insert(
+        uri.into(),
+        json!({"frontmatter":{"name":"review"}, "resources":{
+            (uri): {"digest":"new","size":12}, "skill://review/new.md":{"digest":"new","size":1}
+        }}),
+    );
+    let mut unobserved = legacy.clone();
+    unobserved.capabilities = json!({"extensions":{"io.modelcontextprotocol/skills":{}}});
+    assert!(diff(&unobserved, &after).skills.is_empty());
+    let changes = diff(&before, &after);
+    assert_eq!(changes.instruction_rewrites(), vec![uri]);
+    assert_eq!(changes.confirmed_breaking_items(), vec![uri]);
+    let ItemChange::Modified { fields, .. } = &changes.skills[0] else {
+        panic!("expected modified skill")
+    };
+    assert_eq!(
+        fields
+            .iter()
+            .map(|f| (f.path.as_str(), f.kind))
+            .collect::<Vec<_>>(),
+        vec![
+            (uri, ChangeKind::Changed),
+            ("skill://review/new.md", ChangeKind::Added),
+            ("skill://review/old.md", ChangeKind::Removed),
+        ]
+    );
+    assert!(to_markdown(&changes, "").contains("## Skills"));
+    assert_eq!(
+        diff(&after, &legacy).unconfirmed_breaking_items(),
+        vec![uri]
+    );
+    let mut dynamic = after.clone();
+    dynamic.skills.as_mut().unwrap().get_mut(uri).unwrap()["resources"] = json!("dynamic");
+    assert_eq!(diff(&after, &dynamic).severity(), Some(Severity::Breaking));
+    assert_eq!(
+        diff(&dynamic, &after).severity(),
+        Some(Severity::Compatible)
+    );
+    assert!(diff(&dynamic, &dynamic).is_empty());
 }
