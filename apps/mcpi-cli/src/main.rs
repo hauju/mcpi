@@ -1,5 +1,7 @@
 //! `mcpi-cli` — snapshot MCP servers and fail the build on breaking changes.
 
+mod skills;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -29,6 +31,11 @@ struct Cli {
 /// pinned in the mcpi app.
 #[derive(Subcommand)]
 enum Command {
+    /// Manage gateway skills.
+    Skill {
+        #[command(subcommand)]
+        command: SkillCommand,
+    },
     /// Snapshot a server's contract as JSON, for committing next to the code.
     Snapshot {
         /// What to snapshot.
@@ -157,6 +164,32 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum SkillCommand {
+    /// Publish a skill folder, its SKILL.md, or a directory of skills.
+    Push {
+        path: PathBuf,
+        #[arg(
+            long,
+            env = "MCPI_API_KEY",
+            hide_env_values = true,
+            required_unless_present = "dry_run"
+        )]
+        api_key: Option<String>,
+        #[arg(long, default_value = "https://mcpi.app")]
+        site: String,
+        /// Publish to the library without pinning to the key's profile.
+        #[arg(long)]
+        no_assign: bool,
+        /// Enable edit proposals on the pinned skill.
+        #[arg(long)]
+        allow_proposals: bool,
+        /// Check package files and sizes locally without uploading.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     match run(Cli::parse()).await {
@@ -170,6 +203,28 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
+        Command::Skill {
+            command:
+                SkillCommand::Push {
+                    path,
+                    api_key,
+                    site,
+                    no_assign,
+                    allow_proposals,
+                    dry_run,
+                },
+        } => {
+            skills::push(
+                &path,
+                &site,
+                api_key.as_deref(),
+                !no_assign,
+                allow_proposals.then_some(true),
+                dry_run,
+            )
+            .await?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Snapshot {
             source,
             headers,
