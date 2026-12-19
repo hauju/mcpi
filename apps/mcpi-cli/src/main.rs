@@ -399,11 +399,16 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             let subtitle = format!("{before_desc} → {after_desc}");
             println!("{}", render(&diff, &subtitle, format));
 
-            Ok(if diff.severity() == Some(Severity::Breaking) {
-                ExitCode::from(1)
-            } else {
-                ExitCode::SUCCESS
-            })
+            if diff.severity() == Some(Severity::Breaking) {
+                return Ok(ExitCode::from(1));
+            }
+            // The rest was compared, but a pass would also vouch for these.
+            if before.skills.is_some() && after.skills_unobserved() {
+                return Err(format!(
+                    "the skills of `{after_desc}` could not be read, so they were not compared"
+                ));
+            }
+            Ok(ExitCode::SUCCESS)
         }
     }
 }

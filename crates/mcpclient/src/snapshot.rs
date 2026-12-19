@@ -70,9 +70,10 @@ pub(crate) async fn collect(
     })
 }
 
-/// How long the skills may take. Shorter than a caller's deadline for the whole
-/// snapshot, so a `skills/list` that never answers does not cost the tools.
-const SKILLS_DEADLINE: Duration = Duration::from_secs(20);
+/// How long the skills may take. Well under a caller's deadline for the whole
+/// connect (the hosted gateway allows 20s, handshake included), so a
+/// `skills/list` that never answers does not cost the tools.
+const SKILLS_DEADLINE: Duration = Duration::from_secs(8);
 
 /// The advertised skills, or `None` without the extension.
 ///
@@ -419,7 +420,7 @@ mod paging_tests {
         for (reply, reason) in [
             (Some(refused), "boom"),
             (Some(malformed), "Not Valid"),
-            (None, "within 20s"),
+            (None, "within 8s"),
         ] {
             let snap = snapshot_with_skills_reply(reply).await;
             assert!(snap.tools.contains_key("search"), "{reason}");
