@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::net::SocketAddr;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use mcpi_cli::{Format, parse_headers, parse_source, render, resolve};
+use mcpi_cli::{Format, parse_headers, parse_source, render, require_skills, resolve};
 use mcprouter::Upstreams as _;
 use schemadiff::Severity;
 
@@ -235,7 +235,9 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             let source = parse_source(&source)?;
             let headers = parse_headers(&headers)?;
             let store = store.unwrap_or_else(mcpstore::default_path);
-            let (snapshot, _) = resolve(&source, &headers, &store, server.as_deref()).await?;
+            let (snapshot, description) =
+                resolve(&source, &headers, &store, server.as_deref()).await?;
+            require_skills(&snapshot, &description)?;
 
             let json = serde_json::to_string_pretty(&snapshot)
                 .map_err(|e| format!("could not serialize the snapshot: {e}"))?;
@@ -260,6 +262,7 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             let store = store.unwrap_or_else(mcpstore::default_path);
             let (snapshot, description) =
                 resolve(&source, &headers, &store, server.as_deref()).await?;
+            require_skills(&snapshot, &description)?;
 
             let recorded = mcpi_cli::publish(&site, &listing, &api_key, &snapshot).await?;
             if recorded {
@@ -395,18 +398,22 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
                 resolve(&before, &headers, &store, server.as_deref()).await?;
             let (after, after_desc) = resolve(&after, &headers, &store, server.as_deref()).await?;
 
+            // Before anything is printed: a report that says "no changes"
+            // would vouch for skills nobody compared.
+            require_skills(&before, &before_desc)?;
+            require_skills(&after, &after_desc)?;
+            if before.skills.is_some() && after.skills_unobserved() {
+                return Err(format!(
+                    "`{after_desc}` does not include the server's skills, so they cannot be compared"
+                ));
+            }
+
             let diff = schemadiff::diff(&before, &after);
             let subtitle = format!("{before_desc} → {after_desc}");
             println!("{}", render(&diff, &subtitle, format));
 
             if diff.severity() == Some(Severity::Breaking) {
                 return Ok(ExitCode::from(1));
-            }
-            // The rest was compared, but a pass would also vouch for these.
-            if before.skills.is_some() && after.skills_unobserved() {
-                return Err(format!(
-                    "the skills of `{after_desc}` could not be read, so they were not compared"
-                ));
             }
             Ok(ExitCode::SUCCESS)
         }

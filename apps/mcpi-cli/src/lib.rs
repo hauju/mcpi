@@ -185,6 +185,18 @@ async fn page_snapshot(url: &str) -> Result<Snapshot, String> {
     }
 }
 
+/// Refuse a contract whose skills could not be read, wherever it would be
+/// saved, published or compared. A file does not say what is missing from it,
+/// so the gap would later read as a server that has no skills to lose.
+pub fn require_skills(snapshot: &Snapshot, description: &str) -> Result<(), String> {
+    match &snapshot.skills_error {
+        Some(error) => Err(format!(
+            "could not read the skills of `{description}`, so its contract is incomplete: {error}"
+        )),
+        None => Ok(()),
+    }
+}
+
 async fn live_snapshot(transport: &Transport, name: &str) -> Result<Snapshot, String> {
     let (handle, _) = Handle::connect(transport).await.map_err(|e| match e {
         mcpclient::Error::AuthRequired { .. } => format!(
@@ -198,9 +210,6 @@ async fn live_snapshot(transport: &Transport, name: &str) -> Result<Snapshot, St
         .await
         .map_err(|e| format!("connected to `{name}`, but the snapshot failed: {e}"));
     let _ = handle.shutdown().await;
-    if let Some(error) = snapshot.as_ref().ok().and_then(|s| s.skills_error.as_ref()) {
-        eprintln!("warning: the skills of `{name}` are not in this snapshot: {error}");
-    }
     snapshot
 }
 

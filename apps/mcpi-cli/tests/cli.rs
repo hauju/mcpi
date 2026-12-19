@@ -74,6 +74,8 @@ fn skills_that_could_not_be_compared_do_not_pass() {
     let unread = file("unread.json", "");
     let code = |before: &PathBuf, after: &PathBuf| {
         let out = cli().arg("diff").args([before, after]).output().unwrap();
+        // A refused comparison leaves no report behind to be posted.
+        assert_eq!(out.status.code() == Some(2), out.stdout.is_empty());
         out.status.code()
     };
     assert_eq!(code(&read, &unread), Some(2));
