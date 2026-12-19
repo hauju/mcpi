@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rmcp::model::{
     ClientRequest, CustomRequest, ErrorData, PaginatedRequestParams, Prompt, Resource,
@@ -20,12 +21,6 @@ pub(crate) async fn collect(
 ) -> Result<Snapshot> {
     let info = info.ok_or_else(|| Error::Connect("the server completed no handshake".into()))?;
     let capabilities = &info.capabilities;
-    let supports_skills = capabilities.supports_skills();
-    if supports_skills && capabilities.resources.is_none() {
-        return Err(Error::Request(
-            "the skills extension requires the resources capability".into(),
-        ));
-    }
 
     // Only ask for what the server said it has. Calling `resources/list` on a
     // server without the capability is an error, not an empty list, and would
@@ -37,14 +32,15 @@ pub(crate) async fn collect(
         maybe(capabilities.resources.is_some(), all_resources(peer)),
         maybe(capabilities.prompts.is_some(), all_prompts(peer)),
         maybe(supports_events(capabilities), all_events(peer)),
-        maybe(
-            supports_skills,
-            paged(|params| async move {
-                let page = peer.list_skills(Some(params)).await?;
-                Ok((page.skills, page.next_cursor))
-            })
-        ),
+        skills(peer, capabilities),
     );
+    let (skills, skills_error) = match skills {
+        Ok(skills) => (skills, None),
+        Err(e) => {
+            tracing::warn!("could not read the server's skills: {e}");
+            (None, Some(e.to_string()))
+        }
+    };
 
     Ok(Snapshot {
         protocol_version: as_string(&info.protocol_version),
@@ -60,11 +56,8 @@ pub(crate) async fn collect(
             .map(|i| i.version.clone())
             .unwrap_or_default(),
         capabilities: to_value(capabilities),
-        skills: if supports_skills {
-            Some(skill_manifests(skills?)?)
-        } else {
-            None
-        },
+        skills,
+        skills_error,
         tools: keyed(tools?, |t| t.name.to_string()),
         resources: keyed(resources?, |r| r.uri.clone()),
         prompts: keyed(prompts?, |p| p.name.clone()),
@@ -75,6 +68,44 @@ pub(crate) async fn collect(
                 .to_string()
         }),
     })
+}
+
+/// How long the skills may take. Shorter than a caller's deadline for the whole
+/// snapshot, so a `skills/list` that never answers does not cost the tools.
+const SKILLS_DEADLINE: Duration = Duration::from_secs(20);
+
+/// The advertised skills, or `None` without the extension.
+///
+/// Unlike the other lists, a failure here does not fail the snapshot: the
+/// extension is new, and a server with one malformed skill still has tools
+/// worth tracking. It fails as a whole, never entry by entry, because a
+/// skipped skill would read as a removed one.
+async fn skills(
+    peer: &Peer<RoleClient>,
+    capabilities: &ServerCapabilities,
+) -> Result<Option<BTreeMap<String, Value>>> {
+    if !capabilities.supports_skills() {
+        return Ok(None);
+    }
+    if capabilities.resources.is_none() {
+        return Err(Error::Request(
+            "the skills extension requires the resources capability".into(),
+        ));
+    }
+    let list = paged(|params| async move {
+        let page = peer.list_skills(Some(params)).await?;
+        Ok((page.skills, page.next_cursor))
+    });
+    let skills = tokio::time::timeout(SKILLS_DEADLINE, list)
+        .await
+        .map_err(|_| {
+            Error::Request(format!(
+                "skills/list did not finish within {}s",
+                SKILLS_DEADLINE.as_secs()
+            ))
+        })?
+        .map_err(crate::session::request_error)?;
+    skill_manifests(skills).map(Some)
 }
 
 /// File order is incidental. Index files by advertised URI so a reshuffle
@@ -330,6 +361,72 @@ mod paging_tests {
             skill_manifests(vec![reordered.clone()]).unwrap()
         );
         assert!(skill_manifests(vec![first, reordered]).is_err());
+    }
+
+    /// One snapshot of a server with a tool, whose `skills/list` is `reply`
+    /// (a `result` or an `error`), or never answered.
+    async fn snapshot_with_skills_reply(reply: Option<Value>) -> Snapshot {
+        use serde_json::json;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (a, b) = tokio::io::duplex(8192);
+        tokio::spawn(async move {
+            let (read, mut write) = tokio::io::split(b);
+            let mut lines = BufReader::new(read).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let mut response = match request["method"].as_str().unwrap() {
+                    "tools/list" => json!({"result":{
+                        "tools":[{"name":"search","inputSchema":{"type":"object"}}],
+                        "resultType":"complete", "ttlMs":0, "cacheScope":"public"
+                    }}),
+                    "resources/list" => json!({"result":{
+                        "resources":[], "resultType":"complete", "ttlMs":0, "cacheScope":"public"
+                    }}),
+                    "skills/list" => match &reply {
+                        Some(reply) => reply.clone(),
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                response["jsonrpc"] = json!("2.0");
+                response["id"] = request["id"].clone();
+                let _ = write.write_all(format!("{response}\n").as_bytes()).await;
+            }
+        });
+        let capabilities = serde_json::from_value(json!({
+            "tools":{}, "resources":{}, "extensions":{"io.modelcontextprotocol/skills":{}}
+        }))
+        .unwrap();
+        let info = ServerPeerInfo::new(rmcp::model::ProtocolVersion::LATEST, capabilities);
+        let client = rmcp::service::serve_directly::<RoleClient, _, _, _, _>((), a, Some(info));
+        let snap = collect(&client, client.peer_info()).await.unwrap();
+        client.cancel().await.unwrap();
+        snap
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unreadable_skills_do_not_cost_the_tools() {
+        use serde_json::json;
+        let skill = |name: &str| {
+            json!({"uri":format!("skill://{name}/SKILL.md"), "resources":"dynamic",
+                "frontmatter":{"name":name,"description":"d"}})
+        };
+        let refused = json!({"error":{"code":-32603,"message":"boom"}});
+        // One bad entry fails the list: skipping it would read as a removal.
+        let malformed = json!({"result":{"skills":[skill("fine"), skill("Not Valid")],
+            "resultType":"complete", "ttlMs":0, "cacheScope":"public"}});
+        for (reply, reason) in [
+            (Some(refused), "boom"),
+            (Some(malformed), "Not Valid"),
+            (None, "within 20s"),
+        ] {
+            let snap = snapshot_with_skills_reply(reply).await;
+            assert!(snap.tools.contains_key("search"), "{reason}");
+            assert_eq!(snap.skills, None, "{reason}");
+            let error = snap.skills_error.unwrap();
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     /// A server that always has another page of `item`.

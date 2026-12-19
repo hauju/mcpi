@@ -46,6 +46,6 @@ url = "2.5"
 schemadiff = { path = "../schemadiff" }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["process", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["process", "rt-multi-thread", "test-util"] }
 schemadiff = { path = "../schemadiff" }
 serde_json = { workspace = true }

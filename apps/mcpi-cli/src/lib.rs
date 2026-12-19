@@ -198,6 +198,9 @@ async fn live_snapshot(transport: &Transport, name: &str) -> Result<Snapshot, St
         .await
         .map_err(|e| format!("connected to `{name}`, but the snapshot failed: {e}"));
     let _ = handle.shutdown().await;
+    if let Some(error) = snapshot.as_ref().ok().and_then(|s| s.skills_error.as_ref()) {
+        eprintln!("warning: the skills of `{name}` are not in this snapshot: {error}");
+    }
     snapshot
 }
 

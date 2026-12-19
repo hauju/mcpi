@@ -1096,6 +1096,12 @@ impl AppState {
                     ContractStatus::First
                 }
             };
+            if let Some(error) = &snapshot.skills_error {
+                let mut notice = app.notice;
+                notice.set(Some(Notice::error(format!(
+                    "Connected, but the server's skills could not be read: {error}"
+                ))));
+            }
             let _ = app.store().mark_connected(id);
 
             let session = handle.clone();

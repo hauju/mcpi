@@ -368,10 +368,14 @@ impl Store {
         server_id: ServerId,
         snapshot: &Snapshot,
     ) -> Result<SnapshotOutcome> {
+        let previous = self.latest_snapshot(server_id)?;
+        let mut snapshot = snapshot.clone();
+        if let Some(previous) = &previous {
+            snapshot.keep_unread_skills(&previous.snapshot);
+        }
         let digest = blake3::hash(snapshot.digest_source().as_bytes())
             .to_hex()
             .to_string();
-        let previous = self.latest_snapshot(server_id)?;
 
         if let Some(previous) = &previous
             && previous.digest == digest
@@ -383,7 +387,7 @@ impl Store {
         conn.execute(
             "INSERT INTO snapshots (server_id, taken_at, digest, snapshot_json)
              VALUES (?1, ?2, ?3, ?4)",
-            params![server_id, now(), digest, serde_json::to_string(snapshot)?,],
+            params![server_id, now(), digest, serde_json::to_string(&snapshot)?,],
         )?;
         let id = conn.last_insert_rowid();
         drop(conn);
@@ -393,7 +397,7 @@ impl Store {
             Some(previous) => SnapshotOutcome::Changed {
                 id,
                 previous: previous.id,
-                diff: Box::new(schemadiff::diff(&previous.snapshot, snapshot)),
+                diff: Box::new(schemadiff::diff(&previous.snapshot, &snapshot)),
             },
         })
     }

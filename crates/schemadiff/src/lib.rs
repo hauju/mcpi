@@ -193,9 +193,32 @@ pub struct Snapshot {
     /// Older snapshots omit this even when the server advertised skills.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<BTreeMap<String, Value>>,
+    /// Why the advertised skills could not be read; `skills` is `None` then.
+    /// About this one read, not the contract, so never stored or hashed.
+    #[serde(skip)]
+    pub skills_error: Option<String>,
 }
 
 impl Snapshot {
+    /// Skills are advertised here but were never read.
+    pub fn skills_unobserved(&self) -> bool {
+        self.skills.is_none()
+            && self.capabilities["extensions"]
+                .get("io.modelcontextprotocol/skills")
+                .is_some()
+    }
+
+    /// Keep the last skills seen when this read of them failed.
+    ///
+    /// A store calls this before hashing. Recording the gap instead would
+    /// write a row for a contract that did not move, and hide whatever changed
+    /// between the reads on either side of it.
+    pub fn keep_unread_skills(&mut self, previous: &Snapshot) {
+        if self.skills_unobserved() {
+            self.skills = previous.skills.clone();
+        }
+    }
+
     /// Stable string for content-addressing this snapshot.
     ///
     /// The store hashes this and only writes a new row when it moves, so a
@@ -418,13 +441,7 @@ impl SnapshotDiff {
 pub fn diff(before: &Snapshot, after: &Snapshot) -> SnapshotDiff {
     let empty = BTreeMap::new();
     // First observation of a previously advertised extension establishes its baseline.
-    let unobserved = |s: &Snapshot| {
-        s.skills.is_none()
-            && s.capabilities["extensions"]
-                .get("io.modelcontextprotocol/skills")
-                .is_some()
-    };
-    let skills = if unobserved(before) || unobserved(after) {
+    let skills = if before.skills_unobserved() || after.skills_unobserved() {
         Vec::new()
     } else {
         diff_items(
