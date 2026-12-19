@@ -58,6 +58,35 @@ fn an_unchanged_contract_exits_zero() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("No contract changes"));
 }
 
+/// "No contract changes" and exit 0 would vouch for skills nobody compared.
+#[test]
+fn skills_that_could_not_be_compared_do_not_pass() {
+    let extension = r#""capabilities":{"extensions":{"io.modelcontextprotocol/skills":{}}}"#;
+    let file = |name: &str, skills: &str| {
+        let path = scratch(name);
+        let json = format!(
+            r#"{{"protocol_version":"","server_name":"","server_version":"",{extension}{skills}}}"#
+        );
+        std::fs::write(&path, json).unwrap();
+        path
+    };
+    let read = file("read.json", r#","skills":{}"#);
+    let unread = file("unread.json", "");
+    let code = |before: &PathBuf, after: &PathBuf| {
+        let out = cli().arg("diff").args([before, after]).output().unwrap();
+        // A refused comparison leaves no report behind to be posted.
+        assert_eq!(out.status.code() == Some(2), out.stdout.is_empty());
+        out.status.code()
+    };
+    assert_eq!(code(&read, &unread), Some(2));
+    // A baseline from before skills were recorded has none to miss.
+    assert_eq!(code(&unread, &read), Some(0));
+    assert_eq!(code(&read, &read), Some(0));
+    for path in [read, unread] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 #[test]
 fn a_breaking_change_exits_one_and_says_why() {
     let out = cli()

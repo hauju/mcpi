@@ -14,11 +14,12 @@
 //!   most recent one, so reconnecting fifty times a day leaves one row per
 //!   actual change — and the return value tells the caller what moved.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use schemadiff::{Snapshot, SnapshotDiff};
 
 mod schema;
@@ -368,10 +369,21 @@ impl Store {
         server_id: ServerId,
         snapshot: &Snapshot,
     ) -> Result<SnapshotOutcome> {
+        // One write transaction from the read to the insert: the app and the
+        // CLI share this file, and skills carried over from a row that is no
+        // longer the newest would record a reversal that never happened.
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous = latest_snapshot(&tx, server_id)?;
+        let mut snapshot = Cow::Borrowed(snapshot);
+        if snapshot.skills_unobserved()
+            && let Some(previous) = &previous
+        {
+            snapshot.to_mut().keep_unread_skills(&previous.snapshot);
+        }
         let digest = blake3::hash(snapshot.digest_source().as_bytes())
             .to_hex()
             .to_string();
-        let previous = self.latest_snapshot(server_id)?;
 
         if let Some(previous) = &previous
             && previous.digest == digest
@@ -379,13 +391,18 @@ impl Store {
             return Ok(SnapshotOutcome::Unchanged { id: previous.id });
         }
 
-        let conn = self.conn();
-        conn.execute(
+        tx.execute(
             "INSERT INTO snapshots (server_id, taken_at, digest, snapshot_json)
              VALUES (?1, ?2, ?3, ?4)",
-            params![server_id, now(), digest, serde_json::to_string(snapshot)?,],
+            params![
+                server_id,
+                now(),
+                digest,
+                serde_json::to_string(snapshot.as_ref())?,
+            ],
         )?;
-        let id = conn.last_insert_rowid();
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
         drop(conn);
 
         Ok(match previous {
@@ -393,22 +410,13 @@ impl Store {
             Some(previous) => SnapshotOutcome::Changed {
                 id,
                 previous: previous.id,
-                diff: Box::new(schemadiff::diff(&previous.snapshot, snapshot)),
+                diff: Box::new(schemadiff::diff(&previous.snapshot, &snapshot)),
             },
         })
     }
 
     pub fn latest_snapshot(&self, server_id: ServerId) -> Result<Option<StoredSnapshot>> {
-        let conn = self.conn();
-        let row = conn
-            .query_row(
-                "SELECT id, server_id, taken_at, digest, label, snapshot_json FROM snapshots
-                 WHERE server_id = ?1 ORDER BY id DESC LIMIT 1",
-                params![server_id],
-                snapshot_row,
-            )
-            .optional()?;
-        row.map(build_snapshot).transpose()
+        latest_snapshot(&self.conn(), server_id)
     }
 
     /// Snapshot history, newest first.
@@ -585,6 +593,18 @@ impl Store {
 }
 
 type SnapshotTuple = (i64, i64, String, String, Option<String>, String);
+
+fn latest_snapshot(conn: &Connection, server_id: ServerId) -> Result<Option<StoredSnapshot>> {
+    let row = conn
+        .query_row(
+            "SELECT id, server_id, taken_at, digest, label, snapshot_json FROM snapshots
+             WHERE server_id = ?1 ORDER BY id DESC LIMIT 1",
+            params![server_id],
+            snapshot_row,
+        )
+        .optional()?;
+    row.map(build_snapshot).transpose()
+}
 
 fn snapshot_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SnapshotTuple> {
     Ok((

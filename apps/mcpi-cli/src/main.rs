@@ -1,12 +1,14 @@
 //! `mcpi-cli` — snapshot MCP servers and fail the build on breaking changes.
 
+mod skills;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use std::net::SocketAddr;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use mcpi_cli::{Format, parse_headers, parse_source, render, resolve};
+use mcpi_cli::{Format, parse_headers, parse_source, render, require_skills, resolve};
 use mcprouter::Upstreams as _;
 use schemadiff::Severity;
 
@@ -29,6 +31,11 @@ struct Cli {
 /// pinned in the mcpi app.
 #[derive(Subcommand)]
 enum Command {
+    /// Manage gateway skills.
+    Skill {
+        #[command(subcommand)]
+        command: SkillCommand,
+    },
     /// Snapshot a server's contract as JSON, for committing next to the code.
     Snapshot {
         /// What to snapshot.
@@ -157,6 +164,32 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum SkillCommand {
+    /// Publish a skill folder, its SKILL.md, or a directory of skills.
+    Push {
+        path: PathBuf,
+        #[arg(
+            long,
+            env = "MCPI_API_KEY",
+            hide_env_values = true,
+            required_unless_present = "dry_run"
+        )]
+        api_key: Option<String>,
+        #[arg(long, default_value = "https://mcpi.app")]
+        site: String,
+        /// Publish to the library without pinning to the key's profile.
+        #[arg(long)]
+        no_assign: bool,
+        /// Enable edit proposals on the pinned skill.
+        #[arg(long)]
+        allow_proposals: bool,
+        /// Check package files and sizes locally without uploading.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     match run(Cli::parse()).await {
@@ -170,6 +203,28 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
+        Command::Skill {
+            command:
+                SkillCommand::Push {
+                    path,
+                    api_key,
+                    site,
+                    no_assign,
+                    allow_proposals,
+                    dry_run,
+                },
+        } => {
+            skills::push(
+                &path,
+                &site,
+                api_key.as_deref(),
+                !no_assign,
+                allow_proposals.then_some(true),
+                dry_run,
+            )
+            .await?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Snapshot {
             source,
             headers,
@@ -180,7 +235,9 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             let source = parse_source(&source)?;
             let headers = parse_headers(&headers)?;
             let store = store.unwrap_or_else(mcpstore::default_path);
-            let (snapshot, _) = resolve(&source, &headers, &store, server.as_deref()).await?;
+            let (snapshot, description) =
+                resolve(&source, &headers, &store, server.as_deref()).await?;
+            require_skills(&snapshot, &description)?;
 
             let json = serde_json::to_string_pretty(&snapshot)
                 .map_err(|e| format!("could not serialize the snapshot: {e}"))?;
@@ -205,6 +262,7 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             let store = store.unwrap_or_else(mcpstore::default_path);
             let (snapshot, description) =
                 resolve(&source, &headers, &store, server.as_deref()).await?;
+            require_skills(&snapshot, &description)?;
 
             let recorded = mcpi_cli::publish(&site, &listing, &api_key, &snapshot).await?;
             if recorded {
@@ -340,15 +398,24 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
                 resolve(&before, &headers, &store, server.as_deref()).await?;
             let (after, after_desc) = resolve(&after, &headers, &store, server.as_deref()).await?;
 
+            // Before anything is printed: a report that says "no changes"
+            // would vouch for skills nobody compared.
+            require_skills(&before, &before_desc)?;
+            require_skills(&after, &after_desc)?;
+            if before.skills.is_some() && after.skills_unobserved() {
+                return Err(format!(
+                    "`{after_desc}` does not include the server's skills, so they cannot be compared"
+                ));
+            }
+
             let diff = schemadiff::diff(&before, &after);
             let subtitle = format!("{before_desc} → {after_desc}");
             println!("{}", render(&diff, &subtitle, format));
 
-            Ok(if diff.severity() == Some(Severity::Breaking) {
-                ExitCode::from(1)
-            } else {
-                ExitCode::SUCCESS
-            })
+            if diff.severity() == Some(Severity::Breaking) {
+                return Ok(ExitCode::from(1));
+            }
+            Ok(ExitCode::SUCCESS)
         }
     }
 }

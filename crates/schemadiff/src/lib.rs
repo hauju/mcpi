@@ -189,9 +189,36 @@ pub struct Snapshot {
     /// phantom contract change on its next connect.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub events: BTreeMap<String, Value>,
+    /// An observed listing, keyed by skill URI. Files are keyed by URI or marked dynamic.
+    /// Older snapshots omit this even when the server advertised skills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<BTreeMap<String, Value>>,
+    /// Why the advertised skills could not be read; `skills` is `None` then.
+    /// About this one read, not the contract, so never stored or hashed.
+    #[serde(skip)]
+    pub skills_error: Option<String>,
 }
 
 impl Snapshot {
+    /// Skills are advertised here but were never read.
+    pub fn skills_unobserved(&self) -> bool {
+        self.skills.is_none()
+            && self.capabilities["extensions"]
+                .get("io.modelcontextprotocol/skills")
+                .is_some()
+    }
+
+    /// Keep the last skills seen when this read of them failed.
+    ///
+    /// A store calls this before hashing. Recording the gap instead would
+    /// write a row for a contract that did not move, and hide whatever changed
+    /// between the reads on either side of it.
+    pub fn keep_unread_skills(&mut self, previous: &Snapshot) {
+        if self.skills_unobserved() {
+            self.skills = previous.skills.clone();
+        }
+    }
+
     /// Stable string for content-addressing this snapshot.
     ///
     /// The store hashes this and only writes a new row when it moves, so a
@@ -222,7 +249,7 @@ impl Snapshot {
             unreachable!("Snapshot serializes to an object");
         };
         map.remove("server_version");
-        for kind in ["tools", "resources", "prompts", "events"] {
+        for kind in ["tools", "resources", "prompts", "events", "skills"] {
             let Some(Value::Object(items)) = map.get_mut(kind) else {
                 continue;
             };
@@ -251,6 +278,8 @@ pub struct SnapshotDiff {
     pub prompts: Vec<ItemChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<ItemChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<ItemChange>,
     pub capabilities: Vec<FieldChange>,
     /// `(before, after)` when the negotiated protocol version moved.
     pub protocol_version: Option<(String, String)>,
@@ -264,6 +293,7 @@ impl SnapshotDiff {
             && self.resources.is_empty()
             && self.prompts.is_empty()
             && self.events.is_empty()
+            && self.skills.is_empty()
             && self.capabilities.is_empty()
             && self.protocol_version.is_none()
             && self.server_version.is_none()
@@ -279,6 +309,7 @@ impl SnapshotDiff {
             .chain(&self.resources)
             .chain(&self.prompts)
             .chain(&self.events)
+            .chain(&self.skills)
             .map(ItemChange::severity)
             .chain(self.capabilities.iter().map(|f| f.severity))
             .max()
@@ -292,6 +323,7 @@ impl SnapshotDiff {
             .chain(&self.resources)
             .chain(&self.prompts)
             .chain(&self.events)
+            .chain(&self.skills)
         {
             counts.add(item.severity());
         }
@@ -317,6 +349,7 @@ impl SnapshotDiff {
     /// whether an edit was innocent, and every consumer of this — the site
     /// included — must say what changed and never that a server is malicious.
     ///
+    /// A changed digest for the skill entry point also signals revised instructions.
     /// Only `Changed` counts. A tool that gains a description it never had
     /// reads as `Added`, and a first description is documentation, not a
     /// rewrite.
@@ -336,6 +369,19 @@ impl SnapshotDiff {
                     .then_some(name.as_str()),
                 ItemChange::Added { .. } | ItemChange::Removed { .. } => None,
             })
+            .chain(self.skills.iter().filter_map(|item| match item {
+                ItemChange::Modified { name, fields }
+                    if fields.iter().any(|field| {
+                        field.kind == ChangeKind::Changed
+                            && field.path == *name
+                            && field.before.as_ref().and_then(|v| v.get("digest"))
+                                != field.after.as_ref().and_then(|v| v.get("digest"))
+                    }) =>
+                {
+                    Some(name.as_str())
+                }
+                _ => None,
+            }))
             .collect()
     }
 
@@ -346,6 +392,7 @@ impl SnapshotDiff {
             .chain(&self.resources)
             .chain(&self.prompts)
             .chain(&self.events)
+            .chain(&self.skills)
             .filter(|i| i.severity() == Severity::Breaking)
             .map(ItemChange::name)
             .collect()
@@ -382,6 +429,8 @@ impl SnapshotDiff {
             .chain(self.resources.iter().filter(resource))
             .chain(self.prompts.iter().filter(contract))
             .chain(self.events.iter().filter(contract))
+            // A skill may still be available by URI after leaving the listing.
+            .chain(self.skills.iter().filter(resource))
             .filter(|i| i.severity() == Severity::Breaking)
             .map(ItemChange::name)
             .collect()
@@ -390,11 +439,23 @@ impl SnapshotDiff {
 
 /// Compare two snapshots of the same server.
 pub fn diff(before: &Snapshot, after: &Snapshot) -> SnapshotDiff {
+    let empty = BTreeMap::new();
+    // First observation of a previously advertised extension establishes its baseline.
+    let skills = if before.skills_unobserved() || after.skills_unobserved() {
+        Vec::new()
+    } else {
+        diff_items(
+            before.skills.as_ref().unwrap_or(&empty),
+            after.skills.as_ref().unwrap_or(&empty),
+            diff_skill,
+        )
+    };
     SnapshotDiff {
         tools: diff_items(&before.tools, &after.tools, diff_tool),
         resources: diff_items(&before.resources, &after.resources, diff_resource),
         prompts: diff_items(&before.prompts, &after.prompts, diff_prompt),
         events: diff_items(&before.events, &after.events, diff_event),
+        skills,
         capabilities: diff_capabilities(&before.capabilities, &after.capabilities),
         protocol_version: pair(&before.protocol_version, &after.protocol_version),
         server_version: pair(&before.server_version, &after.server_version),
@@ -552,6 +613,62 @@ fn diff_event(before: &Value, after: &Value) -> Vec<FieldChange> {
     }
 
     out
+}
+
+fn diff_skill(before: &Value, after: &Value) -> Vec<FieldChange> {
+    let mut fields = Vec::new();
+    if before["frontmatter"] != after["frontmatter"] {
+        fields.push(FieldChange::new(
+            "frontmatter",
+            Severity::Compatible,
+            "advertised skill metadata changed",
+            before.get("frontmatter"),
+            after.get("frontmatter"),
+        ));
+    }
+    let (old, new) = (&before["resources"], &after["resources"]);
+    if let (Some(old_files), Some(new_files)) = (old.as_object(), new.as_object()) {
+        let uris: std::collections::BTreeSet<_> =
+            old_files.keys().chain(new_files.keys()).collect();
+        for uri in uris {
+            let (b, a) = (old_files.get(uri), new_files.get(uri));
+            if b == a {
+                continue;
+            }
+            let (severity, note) = match (b, a) {
+                (_, None) => (Severity::Breaking, "file removed from the skill manifest"),
+                (None, _) => (Severity::Compatible, "file added to the skill manifest"),
+                (Some(b), Some(a)) if b["digest"] == a["digest"] => {
+                    (Severity::Compatible, "advertised file size changed")
+                }
+                _ => (
+                    Severity::Compatible,
+                    "file digest changed and requires fresh approval",
+                ),
+            };
+            fields.push(FieldChange::new(uri, severity, note, b, a));
+        }
+    } else if old != new {
+        let (severity, note) = if new == "dynamic" {
+            (
+                Severity::Breaking,
+                "skill now serves dynamic content without a verifiable manifest",
+            )
+        } else {
+            (
+                Severity::Compatible,
+                "skill now publishes a verifiable file manifest",
+            )
+        };
+        fields.push(FieldChange::new(
+            "resources",
+            severity,
+            note,
+            Some(old),
+            Some(new),
+        ));
+    }
+    fields
 }
 
 fn diff_resource(before: &Value, after: &Value) -> Vec<FieldChange> {

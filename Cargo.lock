@@ -2605,7 +2605,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "httpguard"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "reqwest 0.13.4",
  "serde",
@@ -3433,7 +3433,7 @@ dependencies = [
 
 [[package]]
 name = "mcpclient"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -3453,7 +3453,7 @@ dependencies = [
 
 [[package]]
 name = "mcpi"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "arboard",
  "chrono",
@@ -3475,7 +3475,7 @@ dependencies = [
 
 [[package]]
 name = "mcpi-cli"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "axum",
  "chrono",
@@ -3495,7 +3495,7 @@ dependencies = [
 
 [[package]]
 name = "mcplint"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "schemadiff",
  "serde_json",
@@ -3503,7 +3503,7 @@ dependencies = [
 
 [[package]]
 name = "mcprouter"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "axum",
  "fastembed",
@@ -3521,7 +3521,7 @@ dependencies = [
 
 [[package]]
 name = "mcpstore"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "blake3",
  "chrono",
@@ -3602,7 +3602,7 @@ dependencies = [
 
 [[package]]
 name = "mockserver"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "rmcp",
  "serde_json",
@@ -4429,7 +4429,7 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 
 [[package]]
 name = "probe"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "httpguard",
  "reqwest 0.13.4",
@@ -5352,7 +5352,7 @@ dependencies = [
 
 [[package]]
 name = "schemadiff"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -5513,9 +5513,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -6935,7 +6935,7 @@ dependencies = [
 
 [[package]]
 name = "webprobe"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "futures-util",
  "reqwest 0.13.4",

@@ -1080,6 +1080,7 @@ impl AppState {
                 }
             };
 
+            app.note_unread_skills(&snapshot);
             // Recording is what turns "connected" into "connected, and here is
             // what changed since last time".
             let status = match app.store().record_snapshot(id, &snapshot) {
@@ -1365,6 +1366,17 @@ impl AppState {
         });
     }
 
+    /// Called before recording, so a failure to save replaces this notice: it
+    /// is the greater loss.
+    fn note_unread_skills(&self, snapshot: &schemadiff::Snapshot) {
+        if let Some(error) = &snapshot.skills_error {
+            let mut notice = self.notice;
+            notice.set(Some(Notice::error(format!(
+                "The server's skills could not be read, so changes to them are not tracked: {error}"
+            ))));
+        }
+    }
+
     /// Re-snapshot a live session and fold the result into its `Conn`.
     fn refresh_contract(&self, id: ServerId) {
         let app = *self;
@@ -1386,6 +1398,7 @@ impl AppState {
                 }
             };
 
+            app.note_unread_skills(&snapshot);
             let status = match app.store().record_snapshot(id, &snapshot) {
                 Ok(SnapshotOutcome::Changed { diff, .. }) => ContractStatus::Changed(diff),
                 Ok(SnapshotOutcome::First { .. }) => ContractStatus::First,

@@ -192,6 +192,56 @@ fn a_changed_snapshot_comes_back_with_a_classified_diff() {
 }
 
 #[test]
+fn a_failed_skills_read_is_not_a_change_and_hides_none() {
+    let store = store();
+    let id = store.add_server(stdio_server("Local")).unwrap();
+    let uri = "skill://review/SKILL.md";
+    let with_skills = |digest: Option<&str>| {
+        let mut snapshot = snapshot_with(false);
+        snapshot.capabilities = json!({"extensions":{"io.modelcontextprotocol/skills":{}}});
+        match digest {
+            Some(digest) => {
+                snapshot.skills = Some(BTreeMap::from([(
+                    uri.to_string(),
+                    json!({"resources": {uri: {"digest": digest, "size": 1}}}),
+                )]));
+            }
+            None => snapshot.skills_error = Some("boom".into()),
+        }
+        snapshot
+    };
+    store.record_snapshot(id, &with_skills(Some("a"))).unwrap();
+
+    let failed = store.record_snapshot(id, &with_skills(None)).unwrap();
+    assert!(matches!(failed, SnapshotOutcome::Unchanged { .. }));
+
+    // The tools still count while the skills are unreadable.
+    let mut tools_moved = with_skills(None);
+    tools_moved.tools = snapshot_with(true).tools;
+    let SnapshotOutcome::Changed { diff, .. } = store.record_snapshot(id, &tools_moved).unwrap()
+    else {
+        panic!("the tool change was not recorded")
+    };
+    assert_eq!((diff.tools.len(), diff.skills.len()), (1, 0));
+
+    // A change made during the outage is found once the skills read again.
+    let mut after = with_skills(Some("b"));
+    after.tools = snapshot_with(true).tools;
+    let SnapshotOutcome::Changed { diff, .. } = store.record_snapshot(id, &after).unwrap() else {
+        panic!("the skill change was not recorded")
+    };
+    assert_eq!(diff.skills[0].name(), uri);
+
+    // Dropping the extension is a removal, not a failed read.
+    let mut dropped = snapshot_with(true);
+    dropped.capabilities = json!({});
+    let SnapshotOutcome::Changed { diff, .. } = store.record_snapshot(id, &dropped).unwrap() else {
+        panic!("the removal was not recorded")
+    };
+    assert_eq!(diff.severity(), Some(Severity::Breaking));
+}
+
+#[test]
 fn snapshots_come_back_newest_first_and_deserialize_intact() {
     let store = store();
     let id = store.add_server(stdio_server("Local")).unwrap();

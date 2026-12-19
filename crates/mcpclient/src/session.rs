@@ -125,6 +125,15 @@ impl Forwarder {
 }
 
 impl ClientHandler for Forwarder {
+    fn get_info(&self) -> rmcp::model::ClientConfig {
+        let mut info = rmcp::model::ClientConfig::default();
+        info.capabilities
+            .extensions
+            .get_or_insert_with(Default::default)
+            .insert(rmcp::model::SKILLS_EXTENSION_ID.into(), JsonObject::new());
+        info
+    }
+
     // SEP-2577 deprecates MCP logging, but servers in the field still emit it
     // and dropping the messages would leave the log pane empty against exactly
     // the servers people are debugging today. Forward it until rmcp removes the
