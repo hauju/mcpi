@@ -8,6 +8,7 @@ use mcpstore::{ServerId, ServerRow, Store, TransportKind};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::Instant;
 
+use crate::holds::Review;
 use crate::library::{self, Live, Session, ToolNames};
 use crate::{ServerReport, ServerState};
 
@@ -16,6 +17,7 @@ pub(crate) type SharedSessions = Arc<RwLock<HashMap<ServerId, Session>>>;
 struct Slot {
     row: ServerRow,
     state: ServerState,
+    held: usize,
     failures: u32,
     retry_at: Instant,
     generation: u64,
@@ -75,6 +77,7 @@ impl Connections {
                     ServerState::Connecting
                 },
                 row,
+                held: 0,
                 failures: 0,
                 retry_at: Instant::now(),
                 generation: 0,
@@ -95,7 +98,27 @@ impl Connections {
             }
             changed = true;
         }
+        changed |= self.refresh_accepted()?;
         self.start_due();
+        Ok(changed)
+    }
+
+    /// Pick up what the user accepted in the app or the CLI since the last look.
+    fn refresh_accepted(&mut self) -> Result<bool, String> {
+        let revisions = self
+            .store
+            .gateway_review_revisions()
+            .map_err(|e| e.to_string())?;
+        let mut changed = false;
+        for (id, session) in self.sessions.write().expect("sessions lock").iter_mut() {
+            if revisions.get(id).is_some_and(|r| *r != session.revision)
+                && let Some(review) = Review::load(&self.store, *id)?
+            {
+                session.accepted = review.accepted;
+                session.revision = review.revision;
+                changed = true;
+            }
+        }
         Ok(changed)
     }
 
@@ -200,6 +223,16 @@ impl Connections {
                     id,
                     name: slot.row.name.clone(),
                     state,
+                    held: if self
+                        .sessions
+                        .read()
+                        .expect("sessions lock")
+                        .contains_key(&id)
+                    {
+                        slot.held
+                    } else {
+                        0
+                    },
                 }
             })
             .collect();
@@ -217,8 +250,15 @@ impl Connections {
                     .map(|slot| (slot.row.clone(), session.clone()))
             })
             .collect();
+        drop(sessions);
         rows.sort_by_key(|(row, _)| row.id);
-        Live::catalog(&rows, &mut self.names)
+        let live = Live::catalog(&rows, &mut self.names);
+        for report in &live.reports {
+            if let Some(slot) = self.slots.get_mut(&report.id) {
+                slot.held = report.held;
+            }
+        }
+        live
     }
 
     pub async fn shutdown(&mut self) {

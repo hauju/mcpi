@@ -3460,6 +3460,7 @@ dependencies = [
  "mcprouter",
  "mcpstore",
  "rmcp",
+ "schemadiff",
  "serde",
  "serde_json",
  "tokio",

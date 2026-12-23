@@ -1,9 +1,10 @@
-//! The gateway half of mcpi: many upstream MCP servers behind two tools.
+//! The gateway half of mcpi: many upstream MCP servers behind three tools.
 //!
-//! A client connected to the gateway sees `find_tools` and `call_tool` (plus any tools the
-//! operator lists directly) instead of every upstream's full definitions. `find_tools` asks
+//! A client connected to the gateway sees `find_tools`, `call_tool` and `read_skill` (plus any
+//! tools the operator lists directly) instead of every upstream's full definitions. `find_tools` asks
 //! TypeSafe's Jev model one `choice` question over the whole catalog and returns the top
-//! definitions; `call_tool` proxies to the owning upstream verbatim.
+//! definitions; `call_tool` proxies to the owning upstream verbatim; `read_skill`
+//! reads a skill an upstream serves.
 //!
 //! Every deterministic decision stays in code: the cumulative-probability selection rule, the
 //! `k` bounds, the flat-distribution fallback, the never-empty guarantee, and which tools are
@@ -98,6 +99,24 @@ impl ContractNote {
     }
 }
 
+/// A skill an upstream serves (MCP Skills extension), as listed beside its tools.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ServerSkill {
+    pub server: String,
+    /// URI of its `SKILL.md`.
+    pub uri: String,
+    pub name: String,
+    pub description: String,
+}
+
+/// One file of a skill, as the upstream wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillFile {
+    pub text: String,
+    /// URIs of the skill's other files.
+    pub others: Vec<String>,
+}
+
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The connected upstreams: a catalog to route over and a way to call into it.
@@ -119,6 +138,33 @@ pub trait Upstreams: Send + Sync + 'static {
     /// tool. Without it the model learns which tool to use from a refused call.
     fn call_with(&self, _key: &str) -> Option<&str> {
         None
+    }
+
+    /// Why `key` cannot be called right now, in words for the model. `find_tools` still
+    /// returns the tool, with this beside it, and calls are answered with it instead of
+    /// reaching the upstream.
+    fn held(&self, _key: &str) -> Option<&str> {
+        None
+    }
+
+    /// The instructions `server` gives its clients. A client of the gateway never gets them from
+    /// the server itself, so `find_tools` passes them on with that server's tools.
+    fn instructions(&self, _server: &str) -> Option<&str> {
+        None
+    }
+
+    /// The skills the upstreams serve, as they may be read right now.
+    fn skills(&self) -> &[ServerSkill] {
+        &[]
+    }
+
+    /// Read one file of one of [`Upstreams::skills`]. `Err` is words for the model.
+    fn read_skill<'a>(
+        &'a self,
+        server: &'a str,
+        uri: &'a str,
+    ) -> BoxFuture<'a, Result<SkillFile, String>> {
+        Box::pin(async move { Err(format!("no skill file `{uri}` on `{server}`")) })
     }
 }
 

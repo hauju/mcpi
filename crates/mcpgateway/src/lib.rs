@@ -1,6 +1,7 @@
 //! Local gateway connections and lifecycle, shared by the desktop app and CLI.
 
 mod connections;
+pub mod holds;
 pub mod library;
 
 use std::net::SocketAddr;

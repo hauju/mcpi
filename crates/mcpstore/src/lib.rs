@@ -15,6 +15,7 @@
 //!   actual change — and the return value tells the caller what moved.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -95,6 +96,17 @@ pub struct ServerRow {
     /// and nothing in the snapshot path reads this. `None` stands alone.
     pub group_id: Option<ServerId>,
     pub gateway_enabled: bool,
+    /// Whether the gateway holds this server's changed tools until they are accepted.
+    pub gateway_hold: bool,
+}
+
+/// A server's contract as the gateway's user accepted it, and as it was last seen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GatewayReview {
+    pub accepted: serde_json::Value,
+    pub current: serde_json::Value,
+    /// Moves with either side, so an accept can prove what it was looking at.
+    pub revision: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -271,7 +283,7 @@ impl Store {
     pub fn list_servers(&self) -> Result<Vec<ServerRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, name, transport_kind, config_json, created_at, last_connected_at, group_id, gateway_enabled
+            "SELECT id, name, transport_kind, config_json, created_at, last_connected_at, group_id, gateway_enabled, gateway_hold
              FROM servers ORDER BY name COLLATE NOCASE",
         )?;
         let rows = stmt
@@ -285,13 +297,24 @@ impl Store {
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, Option<i64>>(6)?,
                     row.get::<_, bool>(7)?,
+                    row.get::<_, bool>(8)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         rows.into_iter()
             .map(
-                |(id, name, kind, config, created, connected, group_id, gateway_enabled)| {
+                |(
+                    id,
+                    name,
+                    kind,
+                    config,
+                    created,
+                    connected,
+                    group_id,
+                    gateway_enabled,
+                    gateway_hold,
+                )| {
                     Ok(ServerRow {
                         id,
                         name,
@@ -301,6 +324,7 @@ impl Store {
                         last_connected_at: connected.as_deref().map(parse_time),
                         group_id,
                         gateway_enabled,
+                        gateway_hold,
                     })
                 },
             )
@@ -323,6 +347,90 @@ impl Store {
             return Err(Error::UnknownServer(id));
         }
         Ok(())
+    }
+
+    /// Turning holds off accepts whatever is held now, and every later change.
+    pub fn set_gateway_hold(&self, id: ServerId, hold: bool) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE servers SET gateway_hold = ?1 WHERE id = ?2",
+            params![hold, id],
+        )?;
+        if changed == 0 {
+            return Err(Error::UnknownServer(id));
+        }
+        if !hold {
+            tx.execute(
+                "UPDATE gateway_reviews SET accepted_json = current_json, revision = revision + 1
+                 WHERE server_id = ?1",
+                params![id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Record the contract a gateway just read and return it beside the accepted one.
+    ///
+    /// The first contract seen is the baseline: there is nothing to compare it with.
+    pub fn observe_gateway_contract(
+        &self,
+        id: ServerId,
+        current: &serde_json::Value,
+    ) -> Result<GatewayReview> {
+        let current = current.to_string();
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let hold = tx
+            .query_row(
+                "SELECT gateway_hold FROM servers WHERE id = ?1",
+                params![id],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .ok_or(Error::UnknownServer(id))?;
+        tx.execute(
+            "INSERT INTO gateway_reviews (server_id, accepted_json, current_json)
+             VALUES (?1, ?2, ?2)
+             ON CONFLICT (server_id) DO UPDATE SET
+                 revision = revision + (current_json <> ?2),
+                 current_json = ?2,
+                 accepted_json = CASE WHEN ?3 THEN accepted_json ELSE ?2 END",
+            params![id, current, hold],
+        )?;
+        let review = gateway_review(&tx, id)?.ok_or(Error::UnknownServer(id))?;
+        tx.commit()?;
+        Ok(review)
+    }
+
+    /// `None` until a gateway has connected to the server.
+    pub fn gateway_review(&self, id: ServerId) -> Result<Option<GatewayReview>> {
+        gateway_review(&self.conn(), id)
+    }
+
+    /// Cheap enough to poll: a running gateway watches this for accepted changes.
+    pub fn gateway_review_revisions(&self) -> Result<HashMap<ServerId, i64>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT server_id, revision FROM gateway_reviews")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Replace the accepted contract, unless either side moved past `revision`:
+    /// nobody has read what arrived since. Returns whether it was replaced.
+    pub fn accept_gateway_contract(
+        &self,
+        id: ServerId,
+        revision: i64,
+        accepted: &serde_json::Value,
+    ) -> Result<bool> {
+        let changed = self.conn().execute(
+            "UPDATE gateway_reviews SET accepted_json = ?1, revision = revision + 1
+             WHERE server_id = ?2 AND revision = ?3",
+            params![accepted.to_string(), id, revision],
+        )?;
+        Ok(changed == 1)
     }
 
     pub fn update_server(
@@ -606,6 +714,31 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+fn gateway_review(conn: &Connection, id: ServerId) -> Result<Option<GatewayReview>> {
+    let row = conn
+        .query_row(
+            "SELECT accepted_json, current_json, revision FROM gateway_reviews
+             WHERE server_id = ?1",
+            params![id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(|(accepted, current, revision)| {
+        Ok(GatewayReview {
+            accepted: serde_json::from_str(&accepted)?,
+            current: serde_json::from_str(&current)?,
+            revision,
+        })
+    })
+    .transpose()
 }
 
 type SnapshotTuple = (i64, i64, String, String, Option<String>, String);

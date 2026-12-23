@@ -1,6 +1,6 @@
 //! The MCP server surface: `find_tools`, `call_tool`, plus any tools listed in `expose_direct`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -20,7 +20,7 @@ use tokio::sync::Mutex;
 
 use crate::log::{CatalogEntry, Record, RecordSink, now};
 use crate::router::{Router, Routing, Verdict};
-use crate::{ContractNote, Upstreams};
+use crate::{ContractNote, ServerSkill, Upstreams};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct FindToolsArgs {
@@ -41,6 +41,14 @@ pub struct CallToolArgs {
     pub arguments: Option<JsonObject>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ReadSkillArgs {
+    /// The skill's `server`, exactly as returned by `find_tools`.
+    pub server: String,
+    /// The skill's `uri` from `find_tools`, or the URI of another file of that skill.
+    pub uri: String,
+}
+
 #[derive(Serialize)]
 struct FoundTool<'a> {
     name: &'a str,
@@ -53,6 +61,9 @@ struct FoundTool<'a> {
     /// The proxy tool to call this one through. Absent when it is `call_tool`.
     #[serde(skip_serializing_if = "Option::is_none")]
     call_with: Option<&'a str>,
+    /// Why it cannot be called right now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -71,7 +82,17 @@ struct FindToolsResult<'a> {
     /// one of the returned tools belongs to such an upstream.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     contract_changes: Vec<&'a ContractNote>,
+    /// Server → its own instructions, for the servers of the returned tools.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    server_instructions: BTreeMap<&'a str, String>,
+    /// Skills of those servers, and of servers that offer nothing but skills: no search would
+    /// ever return a tool that leads to them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    skills: Vec<&'a ServerSkill>,
 }
+
+/// Longest server instructions passed on with a search. Every search repeats them.
+const MAX_INSTRUCTIONS: usize = 2_000;
 
 /// What a `find_tools` in a session returned, so a following `call_tool` can be scored.
 struct LastFind {
@@ -261,6 +282,7 @@ impl Gateway {
                     input_schema: &e.tool.input_schema,
                     p: c.p,
                     call_with: inner.upstreams.call_with(&e.key),
+                    held: inner.upstreams.held(&e.key),
                 })
             })
             .collect();
@@ -268,6 +290,20 @@ impl Gateway {
             .notes
             .iter()
             .filter(|n| tools.iter().any(|t| t.server == n.server))
+            .collect();
+        let server_instructions = tools
+            .iter()
+            .filter_map(|t| Some((t.server, inner.upstreams.instructions(t.server)?)))
+            .map(|(server, text)| (server, truncated(text, MAX_INSTRUCTIONS)))
+            .collect();
+        let skills = inner
+            .upstreams
+            .skills()
+            .iter()
+            .filter(|s| {
+                tools.iter().any(|t| t.server == s.server)
+                    || !self.entries().iter().any(|e| e.server == s.server)
+            })
             .collect();
         let returned: Vec<&str> = tools.iter().map(|t| t.name).collect();
         tracing::info!(
@@ -296,6 +332,8 @@ impl Gateway {
             verdict: routing.verdict,
             note: routing.verdict.note(),
             contract_changes,
+            server_instructions,
+            skills,
         };
         let json = serde_json::to_string(&body)
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
@@ -339,6 +377,34 @@ impl Gateway {
         self.proxy(&args.name, args.arguments, session, false).await
     }
 
+    #[tool(
+        name = "read_skill",
+        description = "Read a skill listed by find_tools: the server's own instructions for a task. Read it before starting a task it describes."
+    )]
+    pub async fn read_skill(
+        &self,
+        Parameters(args): Parameters<ReadSkillArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let ReadSkillArgs { server, uri } = args;
+        let file = match self.inner.upstreams.read_skill(&server, &uri).await {
+            Ok(file) => file,
+            Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        };
+        // Beside the file, never in it: the text stays what the server published.
+        let mut note = format!(
+            "Note from the gateway: tool names in this skill are the ones `{server}` uses. Look \
+             each up with find_tools and run it with call_tool, under the name returned there."
+        );
+        if !file.others.is_empty() {
+            note.push_str(" Other files of this skill, readable with read_skill: ");
+            note.push_str(&file.others.join(", "));
+        }
+        Ok(CallToolResult::success(vec![
+            ContentBlock::text(file.text),
+            ContentBlock::text(note),
+        ]))
+    }
+
     async fn proxy(
         &self,
         name: &str,
@@ -353,6 +419,9 @@ impl Gateway {
                 None,
             ));
         };
+        if let Some(reason) = inner.upstreams.held(name) {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(reason)]));
+        }
         let started = Instant::now();
         let result = inner.upstreams.call(name, arguments).await;
         let latency_ms = started.elapsed().as_millis() as u64;
@@ -431,8 +500,9 @@ impl ServerHandler for Gateway {
             .with_instructions(format!(
                 "Gateway to several MCP servers. Call find_tools with a description of what you \
                  need; it returns the matching tools with their input schemas. Then call \
-                 call_tool with that name and arguments. Tools listed here besides \
-                 find_tools/call_tool can be called directly.{}",
+                 call_tool with that name and arguments. When it also lists a skill that fits the \
+                 task, read it with read_skill first. Any other tool listed here can be called \
+                 directly.{}",
                 if self.inner.router.keyword_only() {
                     " find_tools matches keywords, not meaning: name the service, the action and \
                      the object, and try synonyms when nothing fits."
@@ -472,9 +542,13 @@ impl ServerHandler for Gateway {
 
 fn excerpt(s: &str) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() > 120 {
-        one.chars().take(119).collect::<String>() + "…"
+    truncated(&one, 120)
+}
+
+fn truncated(s: &str, max_chars: usize) -> String {
+    if s.chars().count() > max_chars {
+        s.chars().take(max_chars - 1).collect::<String>() + "…"
     } else {
-        one
+        s.to_string()
     }
 }

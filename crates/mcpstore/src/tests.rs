@@ -57,6 +57,67 @@ fn servers_round_trip() {
 }
 
 #[test]
+fn a_gateway_contract_is_accepted_only_as_it_was_read() {
+    let store = store();
+    let id = store.add_server(stdio_server("Local")).unwrap();
+    assert!(store.gateway_review(id).unwrap().is_none());
+
+    // The first contract is the baseline; seeing it again moves nothing.
+    let first = store.observe_gateway_contract(id, &json!("one")).unwrap();
+    assert_eq!(
+        (&first.accepted, &first.current),
+        (&json!("one"), &json!("one"))
+    );
+    let again = store.observe_gateway_contract(id, &json!("one")).unwrap();
+    assert_eq!(again.revision, first.revision);
+
+    let read = store.observe_gateway_contract(id, &json!("two")).unwrap();
+    assert_eq!(
+        (&read.accepted, &read.current),
+        (&json!("one"), &json!("two"))
+    );
+    // It moves again after the user read it: that accept must not count.
+    let moved = store.observe_gateway_contract(id, &json!("three")).unwrap();
+    assert!(
+        !store
+            .accept_gateway_contract(id, read.revision, &read.current)
+            .unwrap()
+    );
+    assert_eq!(store.gateway_review(id).unwrap().unwrap(), moved);
+    assert!(
+        store
+            .accept_gateway_contract(id, moved.revision, &moved.current)
+            .unwrap()
+    );
+    let accepted = store.gateway_review(id).unwrap().unwrap();
+    assert_eq!(accepted.accepted, json!("three"));
+    assert_eq!(
+        store.gateway_review_revisions().unwrap()[&id],
+        accepted.revision
+    );
+}
+
+#[test]
+fn turning_holds_off_accepts_now_and_later() {
+    let store = store();
+    let id = store.add_server(stdio_server("Local")).unwrap();
+    store.observe_gateway_contract(id, &json!("one")).unwrap();
+    store.observe_gateway_contract(id, &json!("two")).unwrap();
+    store.set_gateway_hold(id, false).unwrap();
+    assert!(!store.get_server(id).unwrap().gateway_hold);
+    let released = store.gateway_review(id).unwrap().unwrap();
+    assert_eq!(released.accepted, json!("two"));
+    let later = store.observe_gateway_contract(id, &json!("three")).unwrap();
+    assert_eq!(later.accepted, json!("three"));
+
+    store.set_gateway_hold(id, true).unwrap();
+    let held = store.observe_gateway_contract(id, &json!("four")).unwrap();
+    assert_eq!(held.accepted, json!("three"));
+    store.delete_server(id).unwrap();
+    assert!(store.gateway_review(id).unwrap().is_none());
+}
+
+#[test]
 fn gateway_exposure_survives_server_edits() {
     let store = store();
     let id = store.add_server(stdio_server("Local")).unwrap();

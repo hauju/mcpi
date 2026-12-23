@@ -16,10 +16,87 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use mcpclient::{Handle, Transport};
+use mcpgateway::holds::{Hold, HoldKind, Review};
 use mcpstore::Store;
-use schemadiff::{Snapshot, SnapshotDiff};
+use schemadiff::{ItemChange, Snapshot, SnapshotDiff};
 
 pub use mcpgateway::library as serve;
+
+/// `mcpi-cli review`: what the gateway holds, or, with `accept`, accept what was printed under
+/// that number.
+pub fn review(store: &Store, server: Option<&str>, accept: Option<i64>) -> Result<String, String> {
+    let rows: Vec<_> = store
+        .list_servers()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|row| server.is_none_or(|name| row.name == name))
+        .collect();
+    if let Some(name) = server
+        && rows.is_empty()
+    {
+        return Err(format!("no saved server is named `{name}`"));
+    }
+    if accept.is_some() && rows.len() > 1 {
+        return Err("several saved servers share that name; accept in the mcpi app".into());
+    }
+    let mut out = String::new();
+    for row in rows {
+        let Some(review) = Review::load(store, row.id)? else {
+            continue;
+        };
+        let holds = review.holds();
+        if holds.is_empty() {
+            continue;
+        }
+        if let Some(revision) = accept {
+            if revision != review.revision() || !review.accept(store, row.id, &holds)? {
+                return Err(format!(
+                    "`{}` changed again since that was printed; review it again",
+                    row.name
+                ));
+            }
+            return Ok(format!("accepted {} for `{}`\n", holds.len(), row.name));
+        }
+        out.push_str(&format!("{}: {} held\n", row.name, holds.len()));
+        for hold in &holds {
+            out.push_str(&hold_text(hold));
+        }
+        out.push_str(&format!(
+            "  accept all: mcpi-cli review {:?} --accept {}\n\n",
+            row.name,
+            review.revision()
+        ));
+    }
+    if out.is_empty() {
+        out.push_str("nothing is held\n");
+    }
+    Ok(out)
+}
+
+/// Server text is printed as JSON, so an escape sequence in it cannot redraw the terminal the
+/// user is judging it in.
+fn hold_text(hold: &Hold) -> String {
+    let kind = match hold.kind {
+        HoldKind::Tool => "tool",
+        HoldKind::Skill => "skill",
+        HoldKind::Instructions => "text",
+    };
+    match &hold.change {
+        ItemChange::Modified { fields, .. } => {
+            let mut out = format!("  changed {kind} {:?}\n", hold.name());
+            for field in fields {
+                out.push_str(&format!("    {:?}: {}\n", field.path, field.note));
+                for (sign, value) in [("-", &field.before), ("+", &field.after)] {
+                    if let Some(value) = value {
+                        out.push_str(&format!("      {sign} {value}\n"));
+                    }
+                }
+            }
+            out
+        }
+        _ => format!("  new {kind} {:?}\n      + {}\n", hold.name(), hold.current),
+    }
+}
 
 /// One side of a comparison, as typed on the command line.
 #[derive(Debug, Clone, PartialEq)]

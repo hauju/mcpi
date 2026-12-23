@@ -2,7 +2,7 @@
 //!
 //! Every row the desktop app knows is dialled the way the app dials it (same transport config,
 //! same keychain credentials), snapshotted so the contract history keeps flowing, and put behind
-//! `find_tools` / `call_tool`. A client that connects to this process sees two tools instead of
+//! `find_tools` / `call_tool` / `read_skill`. A client that connects to this process sees three tools instead of
 //! every upstream's full definitions.
 
 use std::collections::{BTreeMap, HashMap};
@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mcpclient::{Handle, Transport};
-use mcprouter::{BoxFuture, ContractNote, Entry, Upstreams};
+use mcprouter::{BoxFuture, ContractNote, Entry, ServerSkill, SkillFile, Upstreams};
 use mcpstore::{ServerId, ServerRow, SnapshotOutcome, Store, TransportKind};
-use rmcp::model::{CallToolResult, JsonObject};
+use rmcp::model::{CallToolResult, JsonObject, ResourceContents, SkillResource};
 use serde::Deserialize;
+
+use crate::holds::{self, Contract, HoldKind, Review};
 
 /// Mirrors the desktop app's stored transport config. The store keeps it as opaque JSON; this
 /// and `apps/mcpi/src/config.rs` are the two readers, and they must agree.
@@ -82,9 +84,25 @@ fn prefix(name: &str) -> String {
 pub struct Live {
     entries: Vec<Entry>,
     handles: HashMap<String, Handle>,
+    /// Gateway tool name → why it cannot be called yet.
+    held: HashMap<String, String>,
+    /// Server name → the instructions the user accepted.
+    instructions: HashMap<String, String>,
+    /// Skills agents may see, and behind them every accepted one.
+    skills: Vec<ServerSkill>,
+    skill_sources: Vec<SkillSource>,
     /// Upstreams whose contract moved since the app last saw them.
     pub notes: Vec<ContractNote>,
     pub reports: Vec<ServerReport>,
+}
+
+/// Where an accepted skill is read from.
+struct SkillSource {
+    server: String,
+    handle: Handle,
+    /// URI → the size and digest the user accepted.
+    files: BTreeMap<String, SkillResource>,
+    held: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +110,8 @@ pub struct ServerReport {
     pub id: ServerId,
     pub name: String,
     pub state: ServerState,
+    /// Changed or new tools, skills and instructions waiting for the user.
+    pub held: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +139,11 @@ pub struct Session {
     pub instructions: Option<String>,
     pub outcome: Option<SnapshotOutcome>,
     pub tools: Vec<rmcp::model::Tool>,
+    /// What this session's server advertised when it connected.
+    pub(crate) contract: Contract,
+    /// What the user accepted of it.
+    pub(crate) accepted: Contract,
+    pub(crate) revision: i64,
 }
 
 pub(crate) type ToolNames = HashMap<(ServerId, String), String>;
@@ -146,6 +171,24 @@ pub(crate) async fn connect_server(store: &Store, row: &ServerRow) -> Result<Ses
             .snapshot()
             .await
             .map_err(|e| ServerState::Failed(e.to_string()))?;
+        let contract = Contract::of(&tools, &snapshot, info.instructions.as_deref());
+        // Fails the connection rather than serving tools nobody could check.
+        let review = contract
+            .and_then(|contract| {
+                let value = serde_json::to_value(&contract).map_err(|e| e.to_string())?;
+                let stored = store
+                    .observe_gateway_contract(row.id, &value)
+                    .map_err(|e| e.to_string())?;
+                Ok((contract, Review::from_stored(stored)?))
+            })
+            .map_err(|e| ServerState::Failed(format!("Could not check its contract: {e}")));
+        let (contract, review) = match review {
+            Ok(checked) => checked,
+            Err(state) => {
+                let _ = handle.shutdown().await;
+                return Err(state);
+            }
+        };
         let outcome = match store.record_snapshot(row.id, &snapshot) {
             Ok(outcome) => Some(outcome),
             Err(e) => {
@@ -160,6 +203,9 @@ pub(crate) async fn connect_server(store: &Store, row: &ServerRow) -> Result<Ses
             tools,
             outcome,
             instructions: info.instructions.clone(),
+            contract,
+            accepted: review.accepted,
+            revision: review.revision,
         })
     })
     .await
@@ -185,17 +231,14 @@ impl Live {
         let mut reports = Vec::new();
         for row in rows {
             let result = connect_server(store, &row).await;
-            let state = match &result {
-                Ok(session) => ServerState::Connected {
-                    tools: session.tools.len(),
-                },
-                Err(state) => state.clone(),
-            };
-            reports.push(ServerReport {
-                id: row.id,
-                name: row.name.clone(),
-                state,
-            });
+            if let Err(state) = &result {
+                reports.push(ServerReport {
+                    id: row.id,
+                    name: row.name.clone(),
+                    state: state.clone(),
+                    held: 0,
+                });
+            }
             match result {
                 Ok(session) => {
                     eprintln!("connected `{}`: {} tools", row.name, session.tools.len());
@@ -208,7 +251,7 @@ impl Live {
             return Err("no upstream could be connected".into());
         }
         let mut live = Self::catalog(&sessions, &mut ToolNames::new());
-        live.reports = reports;
+        live.reports.extend(reports);
         Ok(live)
     }
 
@@ -223,20 +266,69 @@ impl Live {
         }
         let mut entries = Vec::new();
         let mut handles = HashMap::new();
+        let mut held = HashMap::new();
+        let mut instructions = HashMap::new();
+        let mut skills = Vec::new();
+        let mut skill_sources = Vec::new();
         let mut notes = Vec::new();
         let mut reports = Vec::new();
         for (row, session) in sessions {
             if let Some(SnapshotOutcome::Changed { diff, .. }) = &session.outcome {
                 notes.push(ContractNote::from_diff(&row.name, diff));
             }
+            let waiting = holds::holds(&session.accepted, &session.contract);
             reports.push(ServerReport {
                 id: row.id,
                 name: row.name.clone(),
                 state: ServerState::Connected {
                     tools: session.tools.len(),
                 },
+                held: waiting.len(),
             });
+            // Dropped by the server means dropped here; changed means the accepted text.
+            if session.contract.instructions.is_some()
+                && let Some(text) = &session.accepted.instructions
+            {
+                instructions.insert(row.name.clone(), text.clone());
+            }
+            for (uri, skill) in &session.accepted.skills {
+                let Ok(files) = serde_json::from_value(skill["resources"].clone()) else {
+                    continue;
+                };
+                if !session.contract.skills.contains_key(uri) {
+                    continue;
+                }
+                let held = waiting
+                    .iter()
+                    .any(|h| h.kind == HoldKind::Skill && h.id == *uri);
+                // Only a digest was accepted, not the old text, so a changed skill has nothing
+                // left to show.
+                if !held {
+                    let field = |name| skill["frontmatter"][name].as_str().unwrap_or_default();
+                    skills.push(ServerSkill {
+                        server: row.name.clone(),
+                        uri: uri.clone(),
+                        name: field("name").to_string(),
+                        description: field("description").to_string(),
+                    });
+                }
+                skill_sources.push(SkillSource {
+                    server: row.name.clone(),
+                    handle: session.handle.clone(),
+                    files,
+                    held,
+                });
+            }
             for tool in &session.tools {
+                // Always the accepted definition; a tool without one is new, and stays hidden.
+                let Some(tool) = session
+                    .accepted
+                    .tools
+                    .get(tool.name.as_ref())
+                    .and_then(|t| serde_json::from_value::<rmcp::model::Tool>(t.clone()).ok())
+                else {
+                    continue;
+                };
                 let identity = (row.id, tool.name.to_string());
                 let key = if let Some(key) = names.get(&identity) {
                     key.clone()
@@ -253,16 +345,34 @@ impl Live {
                     key
                 };
                 handles.insert(key.clone(), session.handle.clone());
+                if waiting
+                    .iter()
+                    .any(|h| h.kind == HoldKind::Tool && h.id == tool.name)
+                {
+                    held.insert(
+                        key.clone(),
+                        format!(
+                            "On hold: `{}` changed this tool since the user last accepted it. \
+                             It cannot run until the user reviews and accepts the change in mcpi. \
+                             Tell them, and do not work around it with another tool.",
+                            row.name
+                        ),
+                    );
+                }
                 entries.push(Entry {
                     key,
                     server: row.name.clone(),
-                    tool: tool.clone(),
+                    tool,
                 });
             }
         }
         Self {
             entries,
             handles,
+            held,
+            instructions,
+            skills,
+            skill_sources,
             notes,
             reports,
         }
@@ -272,6 +382,61 @@ impl Live {
 impl Upstreams for Live {
     fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    fn held(&self, key: &str) -> Option<&str> {
+        self.held.get(key).map(String::as_str)
+    }
+
+    fn instructions(&self, server: &str) -> Option<&str> {
+        self.instructions.get(server).map(String::as_str)
+    }
+
+    fn skills(&self) -> &[ServerSkill] {
+        &self.skills
+    }
+
+    fn read_skill<'a>(
+        &'a self,
+        server: &'a str,
+        uri: &'a str,
+    ) -> BoxFuture<'a, Result<SkillFile, String>> {
+        Box::pin(async move {
+            let (source, file) = self
+                .skill_sources
+                .iter()
+                .filter(|s| s.server == server)
+                .find_map(|s| Some((s, s.files.get(uri)?)))
+                .ok_or_else(|| {
+                    format!("no skill file `{uri}` on `{server}`; find_tools lists the skills")
+                })?;
+            if source.held {
+                return Err(format!(
+                    "On hold: `{server}` changed this skill since the user last accepted it. It \
+                     cannot be read until the user reviews and accepts the change in mcpi. Tell \
+                     them."
+                ));
+            }
+            let read = source
+                .handle
+                .read_resource(uri)
+                .await
+                .map_err(|e| format!("`{server}` did not return the file: {e}"))?;
+            let [ResourceContents::TextResourceContents { text, .. }] = read.contents.as_slice()
+            else {
+                return Err(format!("`{uri}` is not a text file"));
+            };
+            file.verify(text.as_bytes()).map_err(|e| {
+                format!(
+                    "Withheld: `{server}` returned a file that differs from the one the user \
+                     accepted ({e}). Tell them."
+                )
+            })?;
+            Ok(SkillFile {
+                text: text.clone(),
+                others: source.files.keys().filter(|f| *f != uri).cloned().collect(),
+            })
+        })
     }
 
     fn call<'a>(
@@ -357,6 +522,7 @@ mod tests {
             created_at: chrono::Utc::now(),
             last_connected_at: None,
             gateway_enabled: true,
+            gateway_hold: true,
             group_id: None,
         };
         match to_transport(&row).unwrap().unwrap() {
