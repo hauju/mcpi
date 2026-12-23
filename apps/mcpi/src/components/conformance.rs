@@ -68,11 +68,13 @@ pub fn Conformance(tool: Option<String>, #[props(default)] bare: bool) -> Elemen
                             title: match (finding.source, finding.level) {
                                 (Source::Spec, Level::Warning) => "The spec says MUST".to_string(),
                                 (Source::Spec, Level::Note) => "The spec says SHOULD".to_string(),
+                                (Source::Observed, _) => "An observation about the text, not a rule".to_string(),
                                 (source, _) => format!("Required by {}, not by the MCP spec", source.label()),
                             },
                             match (finding.source, finding.level) {
                                 (Source::Spec, Level::Warning) => "MUST",
                                 (Source::Spec, Level::Note) => "SHOULD",
+                                (Source::Observed, _) => "SEEN",
                                 (Source::OpenAiApps, _) => "OpenAI",
                             }
                         }

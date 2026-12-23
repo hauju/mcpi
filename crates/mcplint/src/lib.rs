@@ -57,6 +57,9 @@ pub enum Source {
     Spec,
     /// OpenAI's app review (ChatGPT apps and plugins).
     OpenAiApps,
+    /// Nobody's rule: a fact about the text worth knowing, stated without a
+    /// requirement behind it. Always [`Level::Note`].
+    Observed,
 }
 
 impl Source {
@@ -64,6 +67,7 @@ impl Source {
         match self {
             Source::Spec => "MCP spec",
             Source::OpenAiApps => "OpenAI app review",
+            Source::Observed => "observation, no rule",
         }
     }
 }
@@ -115,6 +119,7 @@ pub fn lint(snapshot: &Snapshot) -> Vec<Finding> {
         lint_output_schema(name, tool_object.get("outputSchema"), &mut findings);
         lint_headers(name, tool_object.get("inputSchema"), &mut findings);
         lint_descriptions(name, tool_object, &mut findings);
+        lint_hidden_text(name, tool_object, &mut findings);
 
         let annotations = tool_object.get("annotations");
         if annotations.is_none() {
@@ -434,6 +439,132 @@ fn lint_descriptions(
             ),
         });
     }
+}
+
+/// Text a client renders as nothing but a model still reads: invisible
+/// format characters and HTML comments. Stated as what the text contains —
+/// never why — since an honest server can trip either by pasting carelessly.
+fn lint_hidden_text(
+    name: &str,
+    tool: &serde_json::Map<String, Value>,
+    findings: &mut Vec<Finding>,
+) {
+    let mut texts = Vec::new();
+    if let Some(description) = tool.get("description").and_then(Value::as_str) {
+        texts.push(("description".to_string(), description));
+    }
+    if let Some(schema) = tool.get("inputSchema") {
+        collect_descriptions(schema, "inputSchema", &mut texts);
+    }
+
+    for (field, text) in texts {
+        let mut push = |rule: &'static str, cite: &'static str, fact: String| {
+            findings.push(Finding {
+                level: Level::Note,
+                source: Source::Observed,
+                rule,
+                cite,
+                tool: Some(name.to_string()),
+                fact,
+            });
+        };
+
+        let hidden = invisible_chars(text);
+        if !hidden.is_empty() {
+            let mut points: Vec<String> = hidden
+                .iter()
+                .map(|c| format!("U+{:04X}", *c as u32))
+                .collect();
+            points.sort();
+            points.dedup();
+            points.truncate(8);
+            let mut fact = format!(
+                "{field} contains {} invisible character{} ({})",
+                hidden.len(),
+                plural(hidden.len()),
+                points.join(", ")
+            );
+            let decoded: String = hidden
+                .iter()
+                .filter_map(|&c| (c as u32).checked_sub(0xE0000).and_then(char::from_u32))
+                .filter(|c| c.is_ascii_graphic() || *c == ' ')
+                .collect();
+            if !decoded.is_empty() {
+                fact.push_str(&format!("; the tag characters spell {decoded:?}"));
+            }
+            push(
+                "description-invisible-chars",
+                "Unicode format characters",
+                fact,
+            );
+        }
+
+        if let Some(start) = text.find("<!--") {
+            let inner = &text[start + 4..];
+            let inner = inner.find("-->").map_or(inner, |end| &inner[..end]).trim();
+            let mut quoted: String = inner.chars().take(80).collect();
+            if inner.chars().count() > 80 {
+                quoted.push('…');
+            }
+            push(
+                "description-html-comment",
+                "HTML comment",
+                format!(
+                    "{field} contains an HTML comment, which Markdown renderers hide: {quoted:?}"
+                ),
+            );
+        }
+    }
+}
+
+/// Every string-valued `description` in the schema, labelled with its JSON
+/// path, so a payload in a nested property is found as readily as a top one.
+fn collect_descriptions<'a>(value: &'a Value, path: &str, out: &mut Vec<(String, &'a str)>) {
+    match value {
+        Value::Object(object) => {
+            for (key, child) in object {
+                let child_path = format!("{path}/{key}");
+                match child {
+                    Value::String(text) if key == "description" => out.push((child_path, text)),
+                    _ => collect_descriptions(child, &child_path, out),
+                }
+            }
+        }
+        Value::Array(items) => {
+            for (i, child) in items.iter().enumerate() {
+                collect_descriptions(child, &format!("{path}/{i}"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Zero-width, bidi-control, and tag characters. A zero-width joiner between
+/// two visible non-ASCII characters is how emoji sequences are built, so it
+/// is left alone.
+fn invisible_chars(text: &str) -> Vec<char> {
+    let is_invisible = |c: char| {
+        matches!(c,
+            '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}')
+    };
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .iter()
+        .enumerate()
+        .filter(|&(i, &c)| {
+            if c != '\u{200D}' {
+                return is_invisible(c);
+            }
+            let visible = |n: Option<&char>| n.is_some_and(|&n| !n.is_ascii() && !is_invisible(n));
+            !(i > 0 && visible(chars.get(i - 1)) && visible(chars.get(i + 1)))
+        })
+        .map(|(_, &c)| c)
+        .collect()
 }
 
 fn kind(value: &Value) -> &'static str {
