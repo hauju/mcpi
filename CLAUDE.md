@@ -29,7 +29,7 @@ Two claims to keep honest:
 ```
 ├── apps/
 │   ├── mcpi/        Dioxus 0.7 DESKTOP app — the product
-│   └── mcpi-cli/    CI companion: snapshot + lint + diff, exit 1 on breaking
+│   └── mcpi-cli/    CI companion (snapshot + lint + diff, exit 1 on breaking), plus gateway/directory commands
 └── crates/
     ├── schemadiff/  Snapshot → classified diff. Pure logic, no I/O, no rmcp.
     ├── mcplint/     Snapshot → static spec-conformance facts. Pure logic, no I/O, no rmcp.
@@ -37,15 +37,15 @@ Two claims to keep honest:
     ├── webprobe/    Reads a WebMCP page's tools out of a headless Chrome over CDP
     ├── mcpclient/   rmcp 3.x client wrapper → cloneable `Handle`
     ├── mcpstore/    SQLite: servers, snapshots, call history, collections
-    └── mockserver/  Hermetic stdio MCP server fixture, two schema variants
+    ├── mockserver/  Hermetic stdio MCP server fixture, two schema variants
+    ├── mcprouter/   Gateway core: find_tools/call_tool across upstreams, routed by TypeSafe Jev
+    ├── mcpgateway/  Local gateway lifecycle shared by the desktop app and CLI
+    └── httpguard/   Public-network HTTP policy (DNS-pinned, no proxies) for hosted MCP clients
 ```
-
-`crypto` and `auth` come from [dx-kit](https://github.com/hauju/dx-kit) where needed; do not
-vendor a local copy.
 
 This is a **virtual workspace** — no root package.
 
-`schemadiff`, `mcplint`, `probe`, and `mcpclient` are also consumed by a separate private site
+`schemadiff`, `probe`, `mcpclient`, `mcprouter`, and `httpguard` are also consumed by a separate private site
 repo as git dependencies pinned by tag. A breaking change to any of their public APIs is a
 cross-repo break: bump the tag deliberately rather than assuming this repo is the only consumer.
 
@@ -55,6 +55,7 @@ cross-repo break: bump the tag deliberately rather than assuming this repo is th
 just app          # dx serve --package mcpi --platform desktop
 just check        # fmt + clippy + tests
 just test         # tests alone
+just test-chrome  # webprobe's #[ignore]d scans, needs a real Chrome
 just tw           # rebuild the app's Tailwind by hand
 ```
 
@@ -65,7 +66,7 @@ mockserver ──stdio──▶ mcpclient ──Snapshot──▶ mcpstore ─�
    fixture             Handle                  SQLite            Severity
 ```
 
-- **`schemadiff`** is pure logic with no I/O and no `rmcp` dependency. A `Snapshot` holds raw
+- **`schemadiff`**: a `Snapshot` holds raw
   `serde_json::Value`s keyed by name, not typed MCP structs, so a field added by a future spec
   revision still shows up in a diff instead of being dropped on deserialize. `diff()` classifies
   every change; the classification, not the diff, is the product. Rules are parameterised by
@@ -164,7 +165,7 @@ Still raw, correctly: unions of two or more real types, multi-schema `allOf`, `n
 
 ### The diff surface (`components/diff.rs`)
 
-The headline feature, shown in four places that all read one source — `Connected::status`:
+The headline feature, shown in five places that all read one source — `Connected::status`:
 
 | Where | What it shows |
 |---|---|
@@ -228,8 +229,6 @@ change or a violated MUST, `2` on operational failure, so a pipeline can gate on
 - **The binary is `mcpi-cli`, not `mcpi`** — the desktop app already claims that output filename in
   the shared target directory, and two workspace binaries with one name collide. Revisit only at
   standalone release time.
-- Markdown output comes from `schemadiff::to_markdown`, so the CLI and the drawer's export button
-  emit the identical artifact.
 - `tests/cli.rs` spawns the real binary against the real mockserver fixture and asserts on exit
   codes — the two things a pipeline actually consumes.
 
@@ -292,10 +291,10 @@ JavaScript. `webprobe` drives a real Chrome over the DevTools Protocol and retur
   WebMCP revision visible in a diff.
 - **Four CDP commands, no domains enabled** — create target, attach, navigate, evaluate. That is
   what keeps `cdp.rs` a request/response loop over a WebSocket instead of a CDP client library.
-- The fixtures under `crates/webprobe/fixtures/` polyfill `document.modelContext`, because real
-  WebMCP needs Chrome 149 with the origin trial and a CI runner has neither. They test *this
-  crate's* acquisition and settle logic, not Chrome's implementation. The scans are `#[ignore]` so
-  a contributor without Chrome can still run `just test`; `just test-chrome` and CI run them.
+- The other fixtures under `crates/webprobe/fixtures/` polyfill `document.modelContext`: they test
+  *this crate's* acquisition and settle logic, not Chrome's implementation. The scans are `#[ignore]`
+  so a contributor without Chrome can still run `just test`; `just test-chrome` and CI run them.
+
 ### Principals: who a scan is (`config::Principal`)
 
 A page shows a stranger one set of tools and a signed-in user another, and **both are real
@@ -408,7 +407,7 @@ letter grade starts a fight where "4 tools return no annotations" gets fixed.
   `Conformance` renders a *list* and never "3 warnings"; the CLI prints a finding count the way
   clippy does, which counts findings rather than rating the server. `Level` says only whether the
   spec word is MUST or SHOULD; it describes the spec, not the server, so it gets a text weight and
-  never a colour. Red and amber mean the contract moved, everywhere in this app.
+  never a colour (see the severity-colour rule in the diff surface).
 - **A client's review policy is never the spec's word.** Rules a client enforces beyond the spec
   (today only OpenAI's app review: explicit `readOnlyHint`/`destructiveHint`/`openWorldHint` on
   every tool) carry `Source::OpenAiApps`, cite the client by name in the text report, render as
@@ -473,8 +472,7 @@ redact, and a redaction that hid a real argument would defeat the point of havin
   `/usr/bin:/bin:/usr/sbin:/sbin`, so `npx`, `uvx`, and `bun` do not resolve and every stdio MCP
   server fails to spawn. `mcpclient` resolves the real `PATH` once via `$SHELL -ilc 'echo $PATH'`
   and injects it into every spawned child. This is the single most common MCP configuration
-  failure — do not "simplify" it away, and keep the resolved value visible in Settings so a failed
-  spawn is diagnosable.
+  failure — do not "simplify" it away.
 
 - **rmcp 3.x has no legacy HTTP+SSE client transport.** Only `TokioChildProcess` (stdio),
   `StreamableHttpClientTransport`, and a Unix-socket client are exported. Servers speaking the
@@ -505,86 +503,9 @@ token refresh on a rejected token.
 
 ---
 
-## Dioxus 0.7 Reference
+## Dioxus 0.7
 
-You are an expert [0.7 Dioxus](https://dioxuslabs.com/learn/0.7) assistant. Dioxus 0.7 changes every api in dioxus. Only use this up to date documentation. `cx`, `Scope`, and `use_state` are gone.
-
-### Launching
-
-```rust
-use dioxus::prelude::*;
-
-fn main() {
-    dioxus::launch(App);
-}
-
-#[component]
-fn App() -> Element {
-    rsx! { "Hello, Dioxus!" }
-}
-```
-
-### RSX
-
-```rust
-rsx! {
-    div {
-        class: "container",
-        color: "red",
-        width: if condition { "100%" },
-        "Hello, Dioxus!"
-    }
-    for i in 0..5 {
-        div { "{i}" }
-    }
-    if condition {
-        div { "Condition is true!" }
-    }
-    {children}
-    {(0..5).map(|i| rsx! { span { "Item {i}" } })}
-}
-```
-
-### Assets
-
-```rust
-rsx! {
-    img { src: asset!("/assets/image.png"), alt: "An image" }
-    document::Stylesheet { href: asset!("/assets/styles.css") }
-}
-```
-
-### Components & Props
-
-- Annotate with `#[component]`, function name starts with capital letter.
-- Props must be owned (`String` not `&str`), implement `PartialEq` + `Clone`.
-- Wrap in `ReadOnlySignal` for reactive props.
-- Re-renders when props change or internal reactive state updates.
-
-### State
-
-```rust
-// Local state
-let mut count = use_signal(|| 0);
-let doubled = use_memo(move || count() * 2);
-
-// Read: count() clones, count.read() borrows
-// Write: *count.write() += 1  or  count.with_mut(|c| *c += 1)
-
-// Context API
-use_context_provider(|| Signal::new(value));
-let ctx = use_context::<Signal<T>>();
-```
-
-### Async
-
-```rust
-let data = use_resource(move || async move { fetch().await });
-match data() {
-    Some(value) => rsx! { "{value}" },
-    None => rsx! { "Loading..." },
-}
-```
+Dioxus 0.7 changed most APIs; `cx`, `Scope`, and `use_state` are gone.
 
 ### Styling
 
