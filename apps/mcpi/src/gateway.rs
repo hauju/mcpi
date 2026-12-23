@@ -107,11 +107,6 @@ impl GatewayState {
             }
         };
         let api_key = self.api_key.peek().trim().to_string();
-        if api_key.is_empty() {
-            return self.error.set(Some(
-                "Add your TypeSafe API key to start the gateway.".into(),
-            ));
-        }
         let save_key = *self.key_changed.peek();
         let store = self.store.peek().clone();
         self.error.set(None);
@@ -132,9 +127,21 @@ impl GatewayState {
         spawn(async move {
             let result = tokio::task::spawn_blocking(move || {
                 if save_key {
-                    key_entry()?
-                        .set_password(&api_key)
-                        .map_err(|e| format!("Could not save your key in Keychain: {e}"))?;
+                    let entry = key_entry()?;
+                    if api_key.is_empty() {
+                        match entry.delete_credential() {
+                            Ok(()) | Err(keyring::Error::NoEntry) => {}
+                            Err(e) => {
+                                return Err(format!(
+                                    "Could not remove your key from Keychain: {e}"
+                                ));
+                            }
+                        }
+                    } else {
+                        entry
+                            .set_password(&api_key)
+                            .map_err(|e| format!("Could not save your key in Keychain: {e}"))?;
+                    }
                 }
                 let path = settings_path();
                 std::fs::write(
@@ -199,7 +206,7 @@ impl GatewayState {
                 store,
                 mcpgateway::Options {
                     bind: ([127, 0, 0, 1], port).into(),
-                    api_key,
+                    api_key: Some(api_key),
                     log: mcpgateway::library::default_log_path(&mcpstore::default_path()),
                 },
             ));

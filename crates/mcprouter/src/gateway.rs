@@ -428,12 +428,18 @@ impl ServerHandler for Gateway {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::from_build_env())
-            .with_instructions(
+            .with_instructions(format!(
                 "Gateway to several MCP servers. Call find_tools with a description of what you \
                  need; it returns the matching tools with their input schemas. Then call \
                  call_tool with that name and arguments. Tools listed here besides \
-                 find_tools/call_tool can be called directly.",
-            )
+                 find_tools/call_tool can be called directly.{}",
+                if self.inner.router.keyword_only() {
+                    " find_tools matches keywords, not meaning: name the service, the action and \
+                     the object, and try synonyms when nothing fits."
+                } else {
+                    ""
+                }
+            ))
     }
 
     async fn list_tools(

@@ -9,6 +9,8 @@
 //! `k` bounds, the flat-distribution fallback, the never-empty guarantee, and which tools are
 //! exposed directly. The model only ranks.
 //!
+//! The model is optional: without one, BM25 matches keywords in process and nothing is sent.
+//!
 //! Past `shortlist` tools, BM25 narrows the catalog before Jev ranks it; given an [`Embedder`],
 //! embedding similarity and routing memory vote beside BM25 (see [`retrieval`]).
 //!

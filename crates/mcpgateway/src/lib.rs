@@ -56,7 +56,9 @@ impl Status {
 
 pub struct Options {
     pub bind: SocketAddr,
-    pub api_key: String,
+    /// TypeSafe key for ranking tools by meaning. Without one, tools are matched by keyword
+    /// and no request is sent to TypeSafe.
+    pub api_key: Option<String>,
     pub log: PathBuf,
 }
 
@@ -149,14 +151,10 @@ async fn run(
     if !options.bind.ip().is_loopback() {
         return Err("The desktop gateway must listen on this Mac only.".into());
     }
-    if options.api_key.trim().is_empty() {
-        return Err("Add your TypeSafe API key to start the gateway.".into());
-    }
     let listener = tokio::net::TcpListener::bind(options.bind).await
         .map_err(|e| format!("Could not listen on port {}: {e}. Choose another port or stop the process using it.", options.bind.port()))?;
     let address = listener.local_addr().map_err(|e| e.to_string())?;
-    let jev = mcprouter::Jev::new(options.api_key, mcprouter::jev::DEFAULT_MODEL)
-        .map_err(|e| e.to_string())?;
+    let jev = library::jev(options.api_key)?;
     let log: Arc<dyn mcprouter::log::RecordSink> = Arc::new(
         mcprouter::log::JsonlLog::open(&options.log)
             .await
@@ -209,7 +207,7 @@ async fn run(
 
 async fn build_gateway(
     live: library::Live,
-    jev: &mcprouter::Jev,
+    jev: &Option<mcprouter::Jev>,
     log: &Arc<dyn mcprouter::log::RecordSink>,
 ) -> mcprouter::Gateway {
     let router = mcprouter::Router::new(

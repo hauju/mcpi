@@ -142,7 +142,7 @@ pub fn GatewayHome() -> Element {
                         h2 { class: "text-sm font-semibold mb-4", "Gateway settings" }
                         div { class: "space-y-4",
                             label { class: "block",
-                                span { class: "block text-xs text-base-content/65 mb-1.5", "TypeSafe API key" }
+                                span { class: "block text-xs text-base-content/65 mb-1.5", "TypeSafe API key (optional)" }
                                 input {
                                     r#type: "password", autocomplete: "off",
                                     class: "input input-sm w-full font-mono",
@@ -152,7 +152,13 @@ pub fn GatewayHome() -> Element {
                                     oninput: move |e| { gateway.api_key.set(e.value()); gateway.key_changed.set(true); },
                                 }
                             }
-                            p { class: "text-xs leading-relaxed text-base-content/45", "Tool discovery sends requests and tool descriptions to TypeSafe. New keys are saved in Keychain when you start." }
+                            p { class: "text-xs leading-relaxed text-base-content/45",
+                                if gateway.api_key.read().trim().is_empty() {
+                                    "Without a key, tool search matches keywords on this Mac and sends nothing to TypeSafe. Add a key to search by meaning."
+                                } else {
+                                    "Tool search sends requests and tool descriptions to TypeSafe. A new key is saved in Keychain when you start. Clear it to search by keyword."
+                                }
+                            }
                             label { class: "flex items-center justify-between gap-3",
                                 span { class: "text-xs text-base-content/65", "Local port" }
                                 input {

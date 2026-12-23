@@ -317,6 +317,15 @@ pub fn dotenv_value(key: &str) -> Option<String> {
         })
 }
 
+/// The ranking model for `api_key`, or `None` when it is missing or blank: keyword search.
+pub fn jev(api_key: Option<String>) -> Result<Option<mcprouter::Jev>, String> {
+    api_key
+        .filter(|key| !key.trim().is_empty())
+        .map(|key| mcprouter::Jev::new(key, mcprouter::jev::DEFAULT_MODEL))
+        .transpose()
+        .map_err(|e| e.to_string())
+}
+
 pub fn shared(live: Live) -> Arc<dyn Upstreams> {
     Arc::new(live)
 }
@@ -324,6 +333,13 @@ pub fn shared(live: Live) -> Arc<dyn Upstreams> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_or_blank_key_means_keyword_search() {
+        assert!(jev(None).unwrap().is_none());
+        assert!(jev(Some("  ".into())).unwrap().is_none());
+        assert!(jev(Some("key".into())).unwrap().is_some());
+    }
 
     #[test]
     fn prefix_keeps_tool_name_charset() {
