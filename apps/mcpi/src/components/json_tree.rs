@@ -7,8 +7,7 @@
 //! document rather than the folded view.
 
 use dioxus::prelude::*;
-use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::{LdCheck, LdChevronRight, LdCopy};
+
 use serde_json::Value;
 
 use crate::state::AppState;
@@ -42,10 +41,10 @@ pub fn JsonView(value: Value) -> Element {
                 },
                 onmouseleave: move |_| copied.set(false),
                 if copied() {
-                    Icon { icon: LdCheck, width: 12, height: 12 }
+                    oxidt_icons::Icon { name: "check", size: 12 }
                     "Copied"
                 } else {
-                    Icon { icon: LdCopy, width: 12, height: 12 }
+                    oxidt_icons::Icon { name: "copy", size: 12 }
                     "Copy"
                 }
             }
@@ -60,12 +59,7 @@ fn Node(#[props(default)] name: Option<String>, value: Value, depth: usize) -> E
         Value::Object(entries) if !entries.is_empty() => rsx! {
             details { class: "json-node", open: depth < OPEN_DEPTH,
                 summary { class: "flex items-center gap-1 cursor-default select-none",
-                    Icon {
-                        icon: LdChevronRight,
-                        width: 10,
-                        height: 10,
-                        class: "json-chevron shrink-0 text-base-content/35",
-                    }
+                    oxidt_icons::Icon { name: "right", size: 10, class: "json-chevron shrink-0 text-base-content/35" }
                     Key { name: name.clone() }
                     span { class: "json-preview text-base-content/35",
                         "{{…}} {entries.len()} {plural(entries.len(), \"key\")}"
@@ -81,12 +75,7 @@ fn Node(#[props(default)] name: Option<String>, value: Value, depth: usize) -> E
         Value::Array(items) if !items.is_empty() => rsx! {
             details { class: "json-node", open: depth < OPEN_DEPTH,
                 summary { class: "flex items-center gap-1 cursor-default select-none",
-                    Icon {
-                        icon: LdChevronRight,
-                        width: 10,
-                        height: 10,
-                        class: "json-chevron shrink-0 text-base-content/35",
-                    }
+                    oxidt_icons::Icon { name: "right", size: 10, class: "json-chevron shrink-0 text-base-content/35" }
                     Key { name: name.clone() }
                     span { class: "json-preview text-base-content/35",
                         "[…] {items.len()} {plural(items.len(), \"item\")}"

@@ -4,8 +4,7 @@
 //! edit-and-replay path, and it is the more common one. Replay runs it as-is.
 
 use dioxus::prelude::*;
-use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::{LdChevronRight, LdRotateCcw};
+
 use mcpstore::CallRow;
 
 use crate::state::AppState;
@@ -27,12 +26,7 @@ pub fn History() -> Element {
             // the user's toggle sticks.
             details { class: "group", open: true,
                 summary { class: "flex items-center gap-1.5 px-3 py-2 select-none",
-                    Icon {
-                        icon: LdChevronRight,
-                        width: 11,
-                        height: 11,
-                        class: "text-base-content/35 transition-transform group-open:rotate-90",
-                    }
+                    oxidt_icons::Icon { name: "right", size: 11, class: "text-base-content/35 transition-transform group-open:rotate-90" }
                     h2 { class: "section-label flex-1", "History" }
                     span { class: "font-mono text-[10px] text-base-content/35",
                         "{history.read().len()}"
@@ -83,7 +77,7 @@ fn HistoryRow(call: CallRow) -> Element {
                     let call = call.clone();
                     move |_| app.replay(&call)
                 },
-                Icon { icon: LdRotateCcw, width: 12, height: 12 }
+                oxidt_icons::Icon { name: "restore", size: 12 }
             }
         }
     }
