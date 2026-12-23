@@ -12,7 +12,7 @@
 
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::{LdFileJson, LdTriangleAlert, LdX};
+use dioxus_free_icons::icons::ld_icons::{LdFileJson, LdX};
 use mcpstore::TransportKind;
 
 use crate::import::{self, Imported};
@@ -252,12 +252,7 @@ fn Row(index: usize, server: Imported, picked: bool, toggle: EventHandler<usize>
                 p { class: "truncate text-[11px] font-mono text-base-content/40", "{detail}" }
                 if let Some(caveat) = &server.caveat {
                     p { class: "flex items-center gap-1 text-[11px] text-base-content/55",
-                        Icon {
-                            icon: LdTriangleAlert,
-                            width: 11,
-                            height: 11,
-                            class: "shrink-0 text-base-content/40",
-                        }
+                        oxidt_icons::Icon { name: "warning", size: 11, class: "shrink-0 text-base-content/40" }
                         "{caveat}"
                     }
                 }

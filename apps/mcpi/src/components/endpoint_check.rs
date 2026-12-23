@@ -7,9 +7,7 @@
 
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::{
-    LdCircle, LdCircleAlert, LdCircleCheck, LdInfo, LdTriangleAlert,
-};
+use dioxus_free_icons::icons::ld_icons::{LdCircle, LdInfo};
 use probe::{EndpointKind, Severity};
 
 use crate::state::AppState;
@@ -117,13 +115,13 @@ fn FindingRow(finding: probe::Finding) -> Element {
         Severity::Blocker => (
             "text-error",
             rsx! {
-                Icon { icon: LdCircleAlert, width: 13, height: 13 }
+                oxidt_icons::Icon { name: "circle-alert", size: 13 }
             },
         ),
         Severity::Warning => (
             "text-warning",
             rsx! {
-                Icon { icon: LdTriangleAlert, width: 13, height: 13 }
+                oxidt_icons::Icon { name: "warning", size: 13 }
             },
         ),
         Severity::Note => (
@@ -157,7 +155,7 @@ fn Checklist(checks: Vec<probe::Check>) -> Element {
                     key: "{check.label}",
                     class: if check.present { "flex items-center gap-1.5 text-xs text-base-content/75" } else { "flex items-center gap-1.5 text-xs text-base-content/40" },
                     if check.present {
-                        Icon { icon: LdCircleCheck, width: 12, height: 12 }
+                        oxidt_icons::Icon { name: "circle-check", size: 12 }
                     } else {
                         Icon { icon: LdCircle, width: 12, height: 12 }
                     }
@@ -173,7 +171,7 @@ fn Checklist(checks: Vec<probe::Check>) -> Element {
 fn AllClear() -> Element {
     rsx! {
         div { class: "px-3 py-2 flex items-center gap-2 text-success",
-            Icon { icon: LdCircleCheck, width: 13, height: 13 }
+            oxidt_icons::Icon { name: "circle-check", size: 13 }
             span { class: "text-[13px]", "Reachable, and nothing stands in the way." }
         }
     }

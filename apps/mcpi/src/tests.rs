@@ -14,6 +14,236 @@ use schemadiff::Severity;
 
 use crate::config;
 
+#[tokio::test]
+async fn inspector_borrows_the_gateway_session_and_detaches_without_stopping_it() {
+    use crate::gateway::{GatewayState, Page};
+    use crate::state::{AppState, Conn};
+    use dioxus::prelude::*;
+    use mcpstore::Store;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct Props {
+        store: Arc<Store>,
+        service: Arc<mcpgateway::Service>,
+        id: mcpstore::ServerId,
+        checked: Arc<Mutex<bool>>,
+    }
+
+    fn inspect(props: Props) -> Element {
+        use_hook(move || {
+            let mut gateway = GatewayState::new(props.store.clone());
+            gateway
+                .status
+                .set(props.service.subscribe().borrow().clone());
+            gateway.service.set(Some(props.service.clone()));
+            let app = AppState::new(props.store, gateway);
+            app.reload_servers();
+            assert!(*app.page.peek() == Page::Gateway);
+            app.select_server(props.id);
+            assert!(*app.page.peek() == Page::Inspector);
+            app.connect(props.id);
+            let shared = props.service.session(props.id).unwrap();
+            assert!(
+                app.conn(props.id)
+                    .connected()
+                    .unwrap()
+                    .session()
+                    .unwrap()
+                    .same_session(&shared.handle)
+            );
+            // Reopening inspection also borrows; it must not restart the server.
+            app.connect(props.id);
+            assert!(
+                app.conn(props.id)
+                    .connected()
+                    .unwrap()
+                    .session()
+                    .unwrap()
+                    .same_session(&shared.handle)
+            );
+            app.disconnect(props.id);
+            assert!(matches!(app.conn(props.id), Conn::Disconnected));
+            assert!(!shared.handle.is_closed());
+            *props.checked.lock().unwrap() = true;
+        });
+        rsx! { div {} }
+    }
+
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let id = store
+        .add_server(NewServer {
+            name: "shared".into(),
+            transport_kind: TransportKind::Stdio,
+            config: stored_config("a"),
+            group_id: None,
+        })
+        .unwrap();
+    let log = std::env::temp_dir().join(format!(
+        "mcpi-shared-inspector-{}.jsonl",
+        std::process::id()
+    ));
+    let service = Arc::new(mcpgateway::Service::start(
+        store.clone(),
+        mcpgateway::Options {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            api_key: "fixture-no-external-requests".into(),
+            log: log.clone(),
+        },
+    ));
+    let mut status = service.subscribe();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !status
+            .borrow_and_update()
+            .servers
+            .iter()
+            .any(|s| s.id == id && matches!(s.state, mcpgateway::ServerState::Connected { .. }))
+        {
+            status.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let checked = Arc::new(Mutex::new(false));
+    let mut dom = VirtualDom::new_with_props(
+        inspect,
+        Props {
+            store,
+            service: service.clone(),
+            id,
+            checked: checked.clone(),
+        },
+    );
+    dom.rebuild_in_place();
+    assert!(*checked.lock().unwrap());
+    let session = service.session(id).unwrap();
+    let result = session
+        .handle
+        .call_tool(
+            "echo",
+            serde_json::json!({"message": "still connected"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(result.is_error, Some(true));
+    service.shutdown().await;
+    drop(dom);
+    let _ = std::fs::remove_file(log);
+}
+
+#[tokio::test]
+async fn an_old_inspection_refresh_cannot_overwrite_a_reconnected_session_or_its_history() {
+    use crate::gateway::GatewayState;
+    use crate::state::{AppState, Conn};
+    use dioxus::prelude::*;
+    use mcpstore::Store;
+    use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+
+    #[derive(Clone)]
+    struct Props {
+        store: Arc<Store>,
+        app: Rc<RefCell<Option<AppState>>>,
+    }
+    fn root(props: Props) -> Element {
+        use_hook(move || {
+            let gateway = GatewayState::new(props.store.clone());
+            let app = AppState::new(props.store, gateway);
+            app.reload_servers();
+            *props.app.borrow_mut() = Some(app);
+        });
+        rsx! { div {} }
+    }
+
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let gate = std::env::temp_dir().join(format!("mcpi-refresh-gate-{}", std::process::id()));
+    let mut config = stored_config("a");
+    config["env"]["MCPI_MOCK_PAUSE_TOOLS"] = serde_json::json!(gate);
+    let id = store
+        .add_server(NewServer {
+            name: "Mock".into(),
+            transport_kind: TransportKind::Stdio,
+            config: config.clone(),
+            group_id: None,
+        })
+        .unwrap();
+    let transport = config::to_transport(TransportKind::Stdio, &config, id)
+        .unwrap()
+        .unwrap();
+    let (old_handle, info) = Handle::connect(&transport).await.unwrap();
+    let snapshot = old_handle.snapshot().await.unwrap();
+    store.record_snapshot(id, &snapshot).unwrap();
+    let old = Connected {
+        source: Live::Session(old_handle.clone()),
+        snapshot,
+        status: ContractStatus::First,
+        instructions: info.instructions.clone(),
+    };
+    let app = Rc::new(RefCell::new(None));
+    let mut dom = VirtualDom::new_with_props(
+        root,
+        Props {
+            store: store.clone(),
+            app: app.clone(),
+        },
+    );
+    dom.rebuild_in_place();
+    let app = app.borrow().unwrap();
+    dom.in_scope(ScopeId::ROOT, || {
+        app.set_conn(id, Conn::Connected(Box::new(old)))
+    });
+
+    std::fs::write(&gate, b"").unwrap();
+    let refresh = dom.in_scope(ScopeId::ROOT, || app.refresh_contract(id));
+    assert!(
+        dom.in_scope(ScopeId::ROOT, || refresh.poll_now())
+            .is_pending()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !gate.with_extension("entered").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // A new connection records variant B while the old A response is paused.
+    let newer = observe(&store, id, "b").await;
+    let new_handle = newer.session().unwrap().clone();
+    dom.in_scope(ScopeId::ROOT, || {
+        app.set_conn(id, Conn::Connected(Box::new(newer)))
+    });
+    std::fs::remove_file(&gate).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while dom
+            .in_scope(ScopeId::ROOT, || refresh.poll_now())
+            .is_pending()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    dom.in_scope(ScopeId::ROOT, || {
+        assert!(
+            app.conn(id)
+                .connected()
+                .unwrap()
+                .session()
+                .unwrap()
+                .same_session(&new_handle)
+        );
+    });
+    let latest = store.latest_snapshot(id).unwrap().unwrap();
+    assert!(latest.snapshot.tools.contains_key("summarize"));
+    assert!(!latest.snapshot.tools.contains_key("deprecated_tool"));
+    old_handle.shutdown().await.unwrap();
+    new_handle.shutdown().await.unwrap();
+    drop(dom);
+    let _ = std::fs::remove_file(gate.with_extension("entered"));
+}
+
 /// Locate the fixture binary next to this test executable.
 fn mockserver_binary() -> PathBuf {
     let mut dir = std::env::current_exe().expect("test executable has a path");

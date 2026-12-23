@@ -7,8 +7,7 @@
 //! wearing a number, and these facts are about other people's servers.
 
 use dioxus::prelude::*;
-use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::LdBookOpen;
+
 use mcplint::{Finding, Level, Source};
 
 use crate::state::AppState;
@@ -68,18 +67,20 @@ pub fn Conformance(tool: Option<String>, #[props(default)] bare: bool) -> Elemen
                             title: match (finding.source, finding.level) {
                                 (Source::Spec, Level::Warning) => "The spec says MUST".to_string(),
                                 (Source::Spec, Level::Note) => "The spec says SHOULD".to_string(),
+                                (Source::Observed, _) => "An observation about the text, not a rule".to_string(),
                                 (source, _) => format!("Required by {}, not by the MCP spec", source.label()),
                             },
                             match (finding.source, finding.level) {
                                 (Source::Spec, Level::Warning) => "MUST",
                                 (Source::Spec, Level::Note) => "SHOULD",
                                 (Source::OpenAiApps, _) => "OpenAI",
+                                (Source::Observed, _) => "SEEN",
                             }
                         }
                         div { class: "min-w-0",
                             p { class: "text-base-content/75 selectable", "{finding.fact}" }
                             p { class: "flex items-center gap-1 text-[10px] text-base-content/35",
-                                Icon { icon: LdBookOpen, width: 10, height: 10 }
+                                oxidt_icons::Icon { name: "book-open", size: 10 }
                                 "{finding.cite} · {finding.rule}"
                             }
                         }

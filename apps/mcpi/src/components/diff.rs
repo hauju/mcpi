@@ -7,9 +7,7 @@
 
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::{
-    LdChevronRight, LdCircleCheck, LdGitCompareArrows, LdInfo, LdX,
-};
+use dioxus_free_icons::icons::ld_icons::{LdGitCompareArrows, LdInfo, LdX};
 use schemadiff::{ChangeKind, FieldChange, ItemChange, Severity, SnapshotDiff};
 use serde_json::Value;
 
@@ -72,7 +70,7 @@ pub fn DiffBanner() -> Element {
                     class: "ml-auto flex items-center gap-0.5 text-base-content/55 hover:text-base-content transition-colors",
                     onclick: move |_| app.open_sample_diff(),
                     "See what a change looks like"
-                    Icon { icon: LdChevronRight, width: 12, height: 12 }
+                    oxidt_icons::Icon { name: "right", size: 12 }
                 }
             }
         },
@@ -91,19 +89,14 @@ pub fn DiffBanner() -> Element {
                         class: "ml-auto flex items-center gap-0.5 text-base-content/55 hover:text-base-content transition-colors",
                         onclick: move |_| app.open_history_diff(&before, &after),
                         "Last change · {when}"
-                        Icon { icon: LdChevronRight, width: 12, height: 12 }
+                        oxidt_icons::Icon { name: "right", size: 12 }
                     }
                 }
             });
 
             rsx! {
                 div { class: "flex items-center gap-2 px-3 py-1.5 text-xs text-base-content/50 bg-base-200/40 border-b border-base-300/60",
-                    Icon {
-                        icon: LdCircleCheck,
-                        width: 12,
-                        height: 12,
-                        class: "shrink-0 text-success/70",
-                    }
+                    oxidt_icons::Icon { name: "circle-check", size: 12, class: "shrink-0 text-success/70" }
                     "No changes since the last connect."
                     {last_change}
                 }
@@ -149,7 +142,7 @@ pub fn DiffBanner() -> Element {
                     }
                     span { class: "ml-auto flex items-center gap-0.5 text-base-content/55 group-hover:text-base-content transition-colors",
                         "Review"
-                        Icon { icon: LdChevronRight, width: 12, height: 12 }
+                        oxidt_icons::Icon { name: "right", size: 12 }
                     }
                 }
             }

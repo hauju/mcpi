@@ -117,6 +117,7 @@ mod tests {
             config: serde_json::json!({}),
             created_at: Utc::now(),
             last_connected_at: None,
+            gateway_enabled: true,
             group_id,
         }
     }
@@ -201,6 +202,7 @@ mod suggestions {
             config: serde_json::json!({ "url": url }),
             created_at: Utc::now(),
             last_connected_at: None,
+            gateway_enabled: true,
             group_id,
         }
     }
@@ -261,6 +263,7 @@ mod suggestions {
             config: serde_json::json!({ "command": "npx" }),
             created_at: Utc::now(),
             last_connected_at: None,
+            gateway_enabled: true,
             group_id: None,
         }];
 

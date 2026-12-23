@@ -11,7 +11,7 @@
 
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::{LdChevronRight, LdPin};
+use dioxus_free_icons::icons::ld_icons::LdPin;
 use mcpstore::{SnapshotId, StoredSnapshot};
 use schemadiff::SnapshotDiff;
 
@@ -110,7 +110,7 @@ fn ChangeRow(
             }
             BaselinePin { snapshot_id, label }
             span { class: "flex items-center pr-3 text-base-content/40 group-hover:text-base-content transition-colors",
-                Icon { icon: LdChevronRight, width: 12, height: 12 }
+                oxidt_icons::Icon { name: "right", size: 12 }
             }
         }
     }

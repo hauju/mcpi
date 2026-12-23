@@ -202,6 +202,11 @@ impl Handle {
         self.tx.same_channel(&other.tx)
     }
 
+    /// Whether the transport task has ended.
+    pub fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+
     pub async fn list_tools(&self) -> Result<Vec<Tool>> {
         self.request(session::Cmd::ListTools).await
     }

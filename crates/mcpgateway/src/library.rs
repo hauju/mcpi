@@ -1,4 +1,4 @@
-//! `mcpi-cli serve` — the saved server library as one MCP gateway.
+//! The saved server library, shared by the CLI and desktop gateway.
 //!
 //! Every row the desktop app knows is dialled the way the app dials it (same transport config,
 //! same keychain credentials), snapshotted so the contract history keeps flowing, and put behind
@@ -84,90 +84,188 @@ pub struct Live {
     handles: HashMap<String, Handle>,
     /// Upstreams whose contract moved since the app last saw them.
     pub notes: Vec<ContractNote>,
+    pub reports: Vec<ServerReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerReport {
+    pub id: ServerId,
+    pub name: String,
+    pub state: ServerState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerState {
+    Connected {
+        tools: usize,
+    },
+    NeedsAuth,
+    Failed(String),
+    InspectionOnly,
+    Disabled,
+    Connecting,
+    Reconnecting {
+        attempt: u32,
+        retry_in_secs: u64,
+        error: String,
+    },
+}
+
+/// A gateway-owned session can also be borrowed by the inspector.
+#[derive(Clone)]
+pub struct Session {
+    pub handle: Handle,
+    pub snapshot: mcpclient::Snapshot,
+    pub instructions: Option<String>,
+    pub outcome: Option<SnapshotOutcome>,
+    pub tools: Vec<rmcp::model::Tool>,
+}
+
+pub(crate) type ToolNames = HashMap<(ServerId, String), String>;
+
+pub(crate) async fn connect_server(store: &Store, row: &ServerRow) -> Result<Session, ServerState> {
+    if row.transport_kind == TransportKind::WebMcp {
+        return Err(ServerState::InspectionOnly);
+    }
+    if !row.gateway_enabled {
+        return Err(ServerState::Disabled);
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let transport = to_transport(row)
+            .map_err(ServerState::Failed)?
+            .ok_or(ServerState::InspectionOnly)?;
+        let (handle, info) = Handle::connect(&transport).await.map_err(|e| match e {
+            mcpclient::Error::AuthRequired { .. } => ServerState::NeedsAuth,
+            e => ServerState::Failed(e.to_string()),
+        })?;
+        let tools = handle
+            .list_tools()
+            .await
+            .map_err(|e| ServerState::Failed(e.to_string()))?;
+        let snapshot = handle
+            .snapshot()
+            .await
+            .map_err(|e| ServerState::Failed(e.to_string()))?;
+        let outcome = match store.record_snapshot(row.id, &snapshot) {
+            Ok(outcome) => Some(outcome),
+            Err(e) => {
+                eprintln!("`{}`: could not record its snapshot: {e}", row.name);
+                None
+            }
+        };
+        let _ = store.mark_connected(row.id);
+        Ok(Session {
+            handle,
+            snapshot,
+            tools,
+            outcome,
+            instructions: info.instructions.clone(),
+        })
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(ServerState::Failed(
+            "Connection timed out after 30 seconds.".into(),
+        ))
+    })
 }
 
 impl Live {
-    /// Dial every dialable row in `store` (or only `only`, by name), snapshot each, and build the
-    /// catalog. Rows that fail to connect are reported and skipped rather than failing the whole
-    /// gateway — one broken upstream should not take the other nine offline.
     pub async fn connect(store: &Store, only: &[String]) -> Result<Self, String> {
-        let rows = store
+        let rows: Vec<_> = store
             .list_servers()
-            .map_err(|e| format!("could not list servers: {e}"))?;
-        let rows: Vec<ServerRow> = rows
+            .map_err(|e| e.to_string())?
             .into_iter()
-            .filter(|r| only.is_empty() || only.iter().any(|n| n == &r.name))
+            .filter(|r| only.is_empty() || only.contains(&r.name))
             .collect();
         if rows.is_empty() {
-            return Err(if only.is_empty() {
-                "the store has no servers. Add some in the mcpi app first.".into()
-            } else {
-                format!("no saved server named {}", only.join(", "))
-            });
+            return Err("No saved servers match. Add a server in mcpi first.".into());
         }
-
-        let mut raw: Vec<(String, rmcp::model::Tool)> = Vec::new();
-        let mut handles = HashMap::new();
-        let mut notes = Vec::new();
-        for row in &rows {
-            let Some(transport) = to_transport(row)? else {
-                eprintln!("skipping `{}`: a WebMCP page is read, not called", row.name);
-                continue;
-            };
-            let handle = match Handle::connect(&transport).await {
-                Ok((h, _)) => h,
-                Err(mcpclient::Error::AuthRequired { .. }) => {
-                    eprintln!("skipping `{}`: sign in from the mcpi app first", row.name);
-                    continue;
-                }
-                Err(e) => {
-                    eprintln!("skipping `{}`: {e}", row.name);
-                    continue;
-                }
-            };
-            match handle.snapshot().await {
-                Ok(snapshot) => match store.record_snapshot(row.id, &snapshot) {
-                    Ok(SnapshotOutcome::Changed { diff, .. }) => {
-                        notes.push(ContractNote::from_diff(&row.name, &diff));
-                    }
-                    Ok(_) => {}
-                    Err(e) => eprintln!("`{}`: could not record its snapshot: {e}", row.name),
+        let mut sessions = Vec::new();
+        let mut reports = Vec::new();
+        for row in rows {
+            let result = connect_server(store, &row).await;
+            let state = match &result {
+                Ok(session) => ServerState::Connected {
+                    tools: session.tools.len(),
                 },
-                Err(e) => eprintln!("`{}`: snapshot failed: {e}", row.name),
+                Err(state) => state.clone(),
+            };
+            reports.push(ServerReport {
+                id: row.id,
+                name: row.name.clone(),
+                state,
+            });
+            match result {
+                Ok(session) => {
+                    eprintln!("connected `{}`: {} tools", row.name, session.tools.len());
+                    sessions.push((row, session));
+                }
+                Err(state) => eprintln!("skipping `{}`: {state:?}", row.name),
             }
-            let _ = store.mark_connected(row.id);
-            let tools = handle
-                .list_tools()
-                .await
-                .map_err(|e| format!("`{}`: tools/list failed: {e}", row.name))?;
-            eprintln!("connected `{}`: {} tools", row.name, tools.len());
-            raw.extend(tools.into_iter().map(|t| (row.name.clone(), t)));
-            handles.insert(row.name.clone(), handle);
         }
-        if handles.is_empty() {
+        if sessions.is_empty() {
             return Err("no upstream could be connected".into());
         }
+        let mut live = Self::catalog(&sessions, &mut ToolNames::new());
+        live.reports = reports;
+        Ok(live)
+    }
 
-        let mut count: HashMap<String, usize> = HashMap::new();
-        for (_, t) in &raw {
-            *count.entry(t.name.to_string()).or_default() += 1;
+    /// Keep assigned names reserved for the service's lifetime: removing one
+    /// server must never redirect an old tool name to a different server.
+    pub(crate) fn catalog(sessions: &[(ServerRow, Session)], names: &mut ToolNames) -> Self {
+        let mut counts = HashMap::new();
+        for (_, session) in sessions {
+            for tool in &session.tools {
+                *counts.entry(tool.name.to_string()).or_insert(0) += 1;
+            }
         }
-        let entries = raw
-            .into_iter()
-            .map(|(server, tool)| {
-                let key = if count[tool.name.as_ref()] > 1 {
-                    format!("{}__{}", prefix(&server), tool.name)
+        let mut entries = Vec::new();
+        let mut handles = HashMap::new();
+        let mut notes = Vec::new();
+        let mut reports = Vec::new();
+        for (row, session) in sessions {
+            if let Some(SnapshotOutcome::Changed { diff, .. }) = &session.outcome {
+                notes.push(ContractNote::from_diff(&row.name, diff));
+            }
+            reports.push(ServerReport {
+                id: row.id,
+                name: row.name.clone(),
+                state: ServerState::Connected {
+                    tools: session.tools.len(),
+                },
+            });
+            for tool in &session.tools {
+                let identity = (row.id, tool.name.to_string());
+                let key = if let Some(key) = names.get(&identity) {
+                    key.clone()
                 } else {
-                    tool.name.to_string()
+                    let mut key = if counts[tool.name.as_ref()] > 1 {
+                        format!("{}__{}", prefix(&row.name), tool.name)
+                    } else {
+                        tool.name.to_string()
+                    };
+                    while names.values().any(|assigned| assigned == &key) {
+                        key = format!("s{}__{}", row.id, key);
+                    }
+                    names.insert(identity, key.clone());
+                    key
                 };
-                Entry { key, server, tool }
-            })
-            .collect();
-        Ok(Self {
+                handles.insert(key.clone(), session.handle.clone());
+                entries.push(Entry {
+                    key,
+                    server: row.name.clone(),
+                    tool: tool.clone(),
+                });
+            }
+        }
+        Self {
             entries,
             handles,
             notes,
-        })
+            reports,
+        }
     }
 }
 
@@ -189,7 +287,7 @@ impl Upstreams for Live {
                 .ok_or_else(|| format!("unknown tool {key}"))?;
             let handle = self
                 .handles
-                .get(&entry.server)
+                .get(&entry.key)
                 .ok_or_else(|| format!("no session for {}", entry.server))?;
             handle
                 .call_tool(&entry.tool.name, arguments.unwrap_or_default())
@@ -242,6 +340,7 @@ mod tests {
             config: serde_json::json!({"url": "https://h/mcp", "headers": {"A": "b"}}),
             created_at: chrono::Utc::now(),
             last_connected_at: None,
+            gateway_enabled: true,
             group_id: None,
         };
         match to_transport(&row).unwrap().unwrap() {

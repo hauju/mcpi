@@ -5,7 +5,7 @@
 
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::{LdChevronRight, LdCircleAlert, LdUnplug, LdX};
+use dioxus_free_icons::icons::ld_icons::{LdUnplug, LdX};
 use serde_json::Value;
 
 use crate::components::call_form::CallForm;
@@ -50,7 +50,7 @@ pub fn Detail() -> Element {
             Pane {
                 EmptyState {
                     icon: rsx! {
-                        Icon { icon: LdCircleAlert, width: 16, height: 16 }
+                        oxidt_icons::Icon { name: "circle-alert", size: 16 }
                     },
                     message: "That item is no longer advertised.",
                 }
@@ -143,12 +143,7 @@ fn ItemDetail(selection: Selection, item: Value) -> Element {
 
                 details { class: "group",
                     summary { class: "flex items-center gap-1 cursor-default select-none",
-                        Icon {
-                            icon: LdChevronRight,
-                            width: 11,
-                            height: 11,
-                            class: "text-base-content/35 transition-transform group-open:rotate-90",
-                        }
+                        oxidt_icons::Icon { name: "right", size: 11, class: "text-base-content/35 transition-transform group-open:rotate-90" }
                         span { class: "section-label hover:text-base-content/70", "Raw definition" }
                     }
                     div { class: "mt-2",

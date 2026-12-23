@@ -227,6 +227,16 @@ impl ServerHandler for Mock {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
+        // Deterministic gate for the inspector's reconnect/refresh race test.
+        if let Some(path) = std::env::var_os("MCPI_MOCK_PAUSE_TOOLS") {
+            let path = std::path::PathBuf::from(path);
+            if path.exists() {
+                std::fs::write(path.with_extension("entered"), b"").unwrap();
+                while path.exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            }
+        }
         Ok(ListToolsResult::with_all_items(self.tools()))
     }
 

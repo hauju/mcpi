@@ -7,7 +7,7 @@
 
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::{LdChevronRight, LdFlaskConical, LdPlay, LdPlus, LdX};
+use dioxus_free_icons::icons::ld_icons::{LdFlaskConical, LdPlay, LdX};
 use mcpstore::{Collection, Step, StepId};
 use serde_json::Value;
 
@@ -27,12 +27,7 @@ pub fn Collections() -> Element {
         section { class: "shrink-0 border-t border-base-300/60",
             details { class: "group", open: true,
                 summary { class: "flex items-center gap-1.5 px-3 py-2 select-none",
-                    Icon {
-                        icon: LdChevronRight,
-                        width: 11,
-                        height: 11,
-                        class: "text-base-content/35 transition-transform group-open:rotate-90",
-                    }
+                    oxidt_icons::Icon { name: "right", size: 11, class: "text-base-content/35 transition-transform group-open:rotate-90" }
                     h2 { class: "section-label flex-1", "Collections" }
                     button {
                         class: "btn btn-ghost btn-xs btn-square text-base-content/50 hover:text-base-content",
@@ -44,7 +39,7 @@ pub fn Collections() -> Element {
                             evt.stop_propagation();
                             app.create_collection("");
                         },
-                        Icon { icon: LdPlus, width: 12, height: 12 }
+                        oxidt_icons::Icon { name: "add", size: 12 }
                     }
                 }
                 div { class: "scroll-pane max-h-36 pb-1",

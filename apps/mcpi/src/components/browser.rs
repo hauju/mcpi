@@ -2,9 +2,7 @@
 
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::{
-    LdCircleAlert, LdKeyRound, LdLock, LdLockOpen, LdServer, LdUnplug,
-};
+use dioxus_free_icons::icons::ld_icons::{LdLockOpen, LdUnplug};
 use serde_json::Value;
 
 use crate::auth_hint::{self, AuthHint};
@@ -20,7 +18,7 @@ pub fn Browser() -> Element {
         return rsx! {
             PaneState {
                 icon: rsx! {
-                    Icon { icon: LdServer, width: 18, height: 18 }
+                    oxidt_icons::Icon { name: "server", size: 18 }
                 },
                 title: "No server selected",
                 hint: "Pick a server from the library on the left, or add one to start inspecting.",
@@ -38,7 +36,7 @@ pub fn Browser() -> Element {
         Conn::Authorizing => rsx! {
             PaneState {
                 icon: rsx! {
-                    Icon { icon: LdKeyRound, width: 18, height: 18 }
+                    oxidt_icons::Icon { name: "key", size: 18 }
                 },
                 title: "Waiting for the browser…",
                 hint: "Finish signing in in the tab that just opened. This window will connect on its own.",
@@ -48,7 +46,7 @@ pub fn Browser() -> Element {
         Conn::NeedsAuth { .. } => rsx! {
             PaneState {
                 icon: rsx! {
-                    Icon { icon: LdKeyRound, width: 18, height: 18 }
+                    oxidt_icons::Icon { name: "key", size: 18 }
                 },
                 title: "This server requires you to sign in",
                 hint: "Your browser will open to authorize. The result is kept in your keychain, so this is a one-time step.",
@@ -280,7 +278,7 @@ fn ItemRow(
                             span {
                                 class: "shrink-0 flex items-center gap-1 text-[10px] text-base-content/55",
                                 title: "Last call was refused for want of credentials, {when}",
-                                Icon { icon: LdLock, width: 11, height: 11 }
+                                oxidt_icons::Icon { name: "lock", size: 11 }
                                 "auth"
                             }
                         }
@@ -342,7 +340,7 @@ fn ConnectionFailed(id: i64, error: String) -> Element {
     rsx! {
         PaneState {
             icon: rsx! {
-                Icon { icon: LdCircleAlert, width: 18, height: 18 }
+                oxidt_icons::Icon { name: "circle-alert", size: 18 }
             },
             failed: true,
             title: "Could not connect",

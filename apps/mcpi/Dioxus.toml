@@ -19,13 +19,12 @@ icon = [
 publisher = "Hauke Jung"
 copyright = "Copyright © 2026 Hauke Jung"
 category = "DeveloperTool"
-short_description = "A native MCP inspector that remembers."
+short_description = "A local MCP gateway with an inspector built in."
 long_description = """
-Connect to MCP servers, browse their tools, resources and prompts, call them \
-from forms generated off their JSON schemas, and replay anything from history. \
-mcpi keeps a local record of every server's contract, so it can tell you \
-exactly what changed since the last time you connected — and whether it will \
-break your callers.
+Configure your MCP servers and connect your agents through one local gateway. \
+Start and stop the gateway from the app, manage server credentials, and copy \
+client configuration. The built-in inspector lets you browse and call tools, \
+replay requests, and see breaking changes across contract snapshots.
 """
 
 [bundle.macos]

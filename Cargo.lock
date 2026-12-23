@@ -3452,6 +3452,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcpgateway"
+version = "0.1.5"
+dependencies = [
+ "chrono",
+ "mcpclient",
+ "mcprouter",
+ "mcpstore",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "mcpi"
 version = "0.1.5"
 dependencies = [
@@ -3459,9 +3474,12 @@ dependencies = [
  "chrono",
  "dioxus",
  "dioxus-free-icons",
+ "keyring",
  "mcpclient",
+ "mcpgateway",
  "mcplint",
  "mcpstore",
+ "oxidt-icons",
  "probe",
  "schemadiff",
  "serde",
@@ -3478,9 +3496,9 @@ name = "mcpi-cli"
 version = "0.1.5"
 dependencies = [
  "axum",
- "chrono",
  "clap",
  "mcpclient",
+ "mcpgateway",
  "mcplint",
  "mcprouter",
  "mcpstore",
@@ -4124,6 +4142,15 @@ dependencies = [
  "hmac-sha256",
  "lzma-rust2",
  "ureq",
+]
+
+[[package]]
+name = "oxidt-icons"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae4884f7c40eea9b6b9e433625067c3492828f49b84afbc4131c31f9b1bcf54c"
+dependencies = [
+ "dioxus",
 ]
 
 [[package]]

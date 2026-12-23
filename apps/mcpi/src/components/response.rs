@@ -5,8 +5,7 @@
 //! a stored history row — all of which reach it as `Value`.
 
 use dioxus::prelude::*;
-use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::LdChevronRight;
+
 use serde_json::Value;
 
 use crate::components::json_tree::JsonView;
@@ -36,12 +35,7 @@ pub fn Response() -> Element {
                 Body { outcome: outcome.clone() }
                 details { class: "group",
                     summary { class: "flex items-center gap-1 cursor-default select-none",
-                        Icon {
-                            icon: LdChevronRight,
-                            width: 11,
-                            height: 11,
-                            class: "text-base-content/35 transition-transform group-open:rotate-90",
-                        }
+                        oxidt_icons::Icon { name: "right", size: 11, class: "text-base-content/35 transition-transform group-open:rotate-90" }
                         span { class: "section-label hover:text-base-content/70", "Raw response" }
                     }
                     pre { class: "code-block mt-2", "{pretty(&outcome.response)}" }

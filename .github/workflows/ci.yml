@@ -19,7 +19,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.0
           components: rustfmt
 
       - uses: Swatinem/rust-cache@v2
@@ -44,13 +44,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.0
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
 
       - name: clippy
-        run: cargo clippy -p schemadiff -p mcplint -p mcpclient -p mcpstore -p mockserver -p probe -p webprobe -p mcpi-cli --all-targets -- -D warnings
+        run: cargo clippy -p schemadiff -p mcplint -p mcpclient -p mcpstore -p mockserver -p probe -p webprobe -p mcprouter -p mcpgateway -p mcpi-cli --all-targets -- -D warnings
 
       # mcpclient's and mcpi-cli's integration tests spawn the mockserver
       # binary over stdio, so it has to exist before the suites run.
@@ -58,7 +58,7 @@ jobs:
         run: cargo build -p mockserver
 
       - name: cargo test
-        run: cargo test -p schemadiff -p mcplint -p mcpclient -p mcpstore -p probe -p webprobe -p mcpi-cli
+        run: cargo test -p schemadiff -p mcplint -p mcpclient -p mcpstore -p probe -p webprobe -p mcprouter -p mcpgateway -p mcpi-cli
 
       # webprobe drives a real browser, so its scans are #[ignore] by default.
       # GitHub's runner image ships Chrome, so they can run here for real.
@@ -76,7 +76,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.0
           components: clippy
 
       - uses: Swatinem/rust-cache@v2

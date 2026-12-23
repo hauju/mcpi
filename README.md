@@ -1,18 +1,40 @@
 # mcpi
 
-A native MCP inspector that remembers what your server's contract used to look like — and tells you
-what broke.
+A local MCP gateway for macOS, with server configuration and an inspector built in.
 
-Connect to stdio and remote MCP servers, browse their tools, resources and prompts, call them from
-forms generated off their JSON schemas, replay anything from history, and diff a server's contract
-against any point in its past with every change classified as **breaking**, **compatible**, or
-**cosmetic**.
+Add your stdio and remote MCP servers once, start the gateway, and connect your agents to one
+local endpoint. The app opens on gateway controls, server connection status, and copyable client
+configuration. The **Inspector** workspace still provides manual calls, replay, conformance checks,
+and contract diffs classified as **breaking**, **compatible**, or **cosmetic**.
 
 Rust, top to bottom. No Node, no Electron. The hosted half is
 [mcpi.app](https://mcpi.app) — a public directory of remote MCP servers running the same probe and
 the same classifier.
 
-## What this is actually for
+## Using the desktop gateway
+
+1. Add servers or import them from an existing MCP client.
+2. Enter a TypeSafe API key under **Gateway settings** and choose a local port (default `8080`).
+3. Click **Start gateway**, then copy the setup command for Claude Code or configuration for Cursor.
+
+The endpoint is `http://127.0.0.1:8080/mcp`. New TypeSafe keys are saved in macOS Keychain;
+`TYPESAFE_API_KEY` or a working-directory `.env` also works for development. Tool discovery sends
+the request and tool descriptions to TypeSafe. Server OAuth credentials use the same Keychain
+entries as the inspector and CLI.
+
+Keep the app open while using the gateway. Stopping it or closing the app shuts down its listener
+and upstream sessions. Enable or disable individual servers with their toggles; these choices are
+saved and also respected by the CLI. The app applies server edits and sign-ins without restarting
+the endpoint, and automatically reconnects failed connections with a delay capped at 30 seconds.
+Authentication failures wait for sign-in. Failed tool calls are returned to the client, never
+automatically replayed.
+
+The inspector borrows gateway connections while they are running. Closing an inspection leaves
+the gateway connected. Disabled servers can still be inspected separately. WebMCP pages, resources,
+and prompts remain available in the inspector; the gateway currently routes tools only. Auto-start
+and an activity dashboard are not included yet.
+
+## Inspection and CI
 
 Two things here are hard to get elsewhere, and it is worth being precise about which:
 
@@ -178,7 +200,7 @@ cargo install --path apps/mcpi-cli          # the CLI
 dx serve --package mcpi --platform desktop  # the desktop app (needs `cargo binstall dioxus-cli`)
 ```
 
-Requires Rust 1.97.1 (pinned in `rust-toolchain.toml`) and, for the app's stylesheet, `bun install`.
+Requires Rust 1.99.0 (pinned in `rust-toolchain.toml`) and, for the app's stylesheet, `bun install`.
 
 The desktop app drives the system WebView via wry/tao. "Native" here means a Rust binary with no
 Node and no bundled browser — not AppKit widgets.
@@ -187,12 +209,14 @@ Node and no bundled browser — not AppKit widgets.
 
 | Path | What |
 |------|------|
-| `apps/mcpi` | The desktop app (Dioxus 0.7) |
+| `apps/mcpi` | The desktop gateway and inspector (Dioxus 0.7) |
 | `apps/mcpi-cli` | CI companion — snapshot, lint, diff; exit 1 on breaking |
 | `crates/schemadiff` | Snapshot → classified diff. Pure logic, no I/O, no rmcp |
 | `crates/mcplint` | Snapshot → static spec-conformance facts. Pure logic |
 | `crates/probe` | Diagnoses an endpoint from outside: plain HTTP, no session, no credentials |
 | `crates/mcpclient` | `rmcp` client wrapper → cloneable `Handle` |
+| `crates/mcprouter` | Tool discovery, routing, and MCP gateway transport |
+| `crates/mcpgateway` | Saved-server connections and local gateway lifecycle shared by app and CLI |
 | `crates/mcpstore` | SQLite: servers, snapshots, call history, collections |
 | `crates/mockserver` | Hermetic stdio MCP server fixture, two schema variants |
 

@@ -94,6 +94,10 @@ const STEPS: &[&str] = &[
         REFERENCES servers(id) ON DELETE SET NULL;
     CREATE INDEX servers_by_group ON servers(group_id) WHERE group_id IS NOT NULL;
     "#,
+    // v5 — gateway exposure is independent of whether a server can be inspected.
+    r#"
+    ALTER TABLE servers ADD COLUMN gateway_enabled INTEGER NOT NULL DEFAULT 1;
+    "#,
 ];
 
 pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
@@ -112,6 +116,21 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_servers_stay_enabled_after_migration() {
+        let conn = Connection::open_in_memory().unwrap();
+        for step in &STEPS[..4] {
+            conn.execute_batch(step).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 4).unwrap();
+        conn.execute("INSERT INTO servers (name, transport_kind, config_json, created_at) VALUES ('old', 'stdio', '{}', '2026-01-01T00:00:00Z')", []).unwrap();
+        migrate(&conn).unwrap();
+        let enabled: bool = conn
+            .query_row("SELECT gateway_enabled FROM servers", [], |r| r.get(0))
+            .unwrap();
+        assert!(enabled);
+    }
 
     #[test]
     fn migrating_twice_is_a_no_op() {

@@ -94,6 +94,7 @@ pub struct ServerRow {
     /// its WebMCP page. Display only: the two keep separate contract histories,
     /// and nothing in the snapshot path reads this. `None` stands alone.
     pub group_id: Option<ServerId>,
+    pub gateway_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -270,7 +271,7 @@ impl Store {
     pub fn list_servers(&self) -> Result<Vec<ServerRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id, name, transport_kind, config_json, created_at, last_connected_at, group_id
+            "SELECT id, name, transport_kind, config_json, created_at, last_connected_at, group_id, gateway_enabled
              FROM servers ORDER BY name COLLATE NOCASE",
         )?;
         let rows = stmt
@@ -283,22 +284,26 @@ impl Store {
                     row.get::<_, String>(4)?,
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, bool>(7)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         rows.into_iter()
-            .map(|(id, name, kind, config, created, connected, group_id)| {
-                Ok(ServerRow {
-                    id,
-                    name,
-                    transport_kind: TransportKind::parse(&kind),
-                    config: serde_json::from_str(&config)?,
-                    created_at: parse_time(&created),
-                    last_connected_at: connected.as_deref().map(parse_time),
-                    group_id,
-                })
-            })
+            .map(
+                |(id, name, kind, config, created, connected, group_id, gateway_enabled)| {
+                    Ok(ServerRow {
+                        id,
+                        name,
+                        transport_kind: TransportKind::parse(&kind),
+                        config: serde_json::from_str(&config)?,
+                        created_at: parse_time(&created),
+                        last_connected_at: connected.as_deref().map(parse_time),
+                        group_id,
+                        gateway_enabled,
+                    })
+                },
+            )
             .collect()
     }
 
@@ -307,6 +312,17 @@ impl Store {
             .into_iter()
             .find(|s| s.id == id)
             .ok_or(Error::UnknownServer(id))
+    }
+
+    pub fn set_gateway_enabled(&self, id: ServerId, enabled: bool) -> Result<()> {
+        let changed = self.conn().execute(
+            "UPDATE servers SET gateway_enabled = ?1 WHERE id = ?2",
+            params![enabled, id],
+        )?;
+        if changed == 0 {
+            return Err(Error::UnknownServer(id));
+        }
+        Ok(())
     }
 
     pub fn update_server(

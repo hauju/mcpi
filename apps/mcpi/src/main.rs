@@ -1,4 +1,4 @@
-//! The MCP inspector desktop app.
+//! The local MCP gateway and inspector desktop app.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,9 +11,7 @@ use dioxus::desktop::{
 };
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::{
-    LdCircleCheck, LdDatabaseZap, LdTerminal, LdTriangleAlert,
-};
+use dioxus_free_icons::icons::ld_icons::{LdDatabaseZap, LdTerminal};
 use mcpstore::Store;
 
 mod auth_hint;
@@ -21,6 +19,7 @@ mod components;
 mod config;
 mod demo;
 mod form;
+mod gateway;
 mod group;
 mod import;
 mod state;
@@ -28,9 +27,10 @@ mod state;
 mod tests;
 
 use components::{
-    Browser, CollectionRunner, Console, Detail, DiffDrawer, ImportDialog, Palette, ServerDialog,
-    Sidebar, StatusDot,
+    Browser, CollectionRunner, Console, Detail, DiffDrawer, GatewayHome, ImportDialog, Palette,
+    ServerDialog, Sidebar, StatusDot,
 };
+use gateway::{GatewayState, Page};
 use state::{AppState, ServerDraft, Tab};
 
 const TAILWIND: Asset = asset!("/assets/tailwind.css");
@@ -65,6 +65,7 @@ fn main() {
         .with_cfg(
             dioxus::desktop::Config::new()
                 .with_menu(app_menu())
+                .with_close_behaviour(dioxus::desktop::WindowCloseBehaviour::WindowHides)
                 .with_window(window),
         )
         .launch(App);
@@ -163,6 +164,7 @@ fn app_menu() -> Menu {
 
     let go = Submenu::new("Go", true);
     go.append_items(&[
+        &MenuItem::with_id("gateway", "Gateway", true, Some(cmd(Code::Digit0))),
         &MenuItem::with_id("palette", "Jump to Anything…", true, Some(cmd(Code::KeyK))),
         &MenuItem::with_id("filter", "Filter Items", true, Some(cmd(Code::KeyF))),
         &MenuItem::with_id("console", "Console", true, Some(cmd(Code::Backquote))),
@@ -227,12 +229,49 @@ fn App() -> Element {
         Err(message) => return rsx! { FatalError { message } },
     };
 
-    let app = use_context_provider(|| AppState::new(store));
+    let gateway = use_context_provider(|| GatewayState::new(store.clone()));
+    let app = use_context_provider(|| AppState::new(store, gateway));
 
     use_hook(|| app.reload_servers());
+    use_hook(|| gateway.load());
+    let mut closing = use_signal(|| false);
+    let close = use_callback(move |()| {
+        if *closing.peek() {
+            return;
+        }
+        closing.set(true);
+        let desktop = dioxus::desktop::window();
+        save_geometry(&desktop.window);
+        gateway.stop();
+        let service = gateway.service.peek().clone();
+        let handles: Vec<_> = app
+            .conns
+            .peek()
+            .values()
+            .filter_map(|c| c.connected().and_then(|c| c.session().cloned()))
+            .collect();
+        spawn(async move {
+            let _ = tokio::spawn(async move {
+                if let Some(service) = service {
+                    service.shutdown().await;
+                }
+                for handle in handles {
+                    let _ =
+                        tokio::time::timeout(std::time::Duration::from_secs(2), handle.shutdown())
+                            .await;
+                }
+            })
+            .await;
+            desktop.set_close_behavior(dioxus::desktop::WindowCloseBehaviour::WindowCloses);
+            desktop.close();
+        });
+    });
 
-    let desktop_for_menu = dioxus::desktop::window();
     use_muda_event_handler(move |event| match event.id().0.as_str() {
+        "gateway" => {
+            let mut page = app.page;
+            page.set(Page::Gateway);
+        }
         "new-server" => app.open_draft(ServerDraft::default()),
         "console" => {
             let mut open = app.console_open;
@@ -252,14 +291,20 @@ fn App() -> Element {
             let _ = document::eval(r#"document.querySelector('input[type="search"]')?.focus()"#);
         }
         "tab-tools" => {
+            let mut page = app.page;
+            page.set(Page::Inspector);
             let mut tab = app.tab;
             tab.set(Tab::Tools);
         }
         "tab-resources" => {
+            let mut page = app.page;
+            page.set(Page::Inspector);
             let mut tab = app.tab;
             tab.set(Tab::Resources);
         }
         "tab-prompts" => {
+            let mut page = app.page;
+            page.set(Page::Inspector);
             let mut tab = app.tab;
             tab.set(Tab::Prompts);
         }
@@ -267,32 +312,28 @@ fn App() -> Element {
         "reconnect" => {
             let id = *app.selected_server.peek();
             if let Some(id) = id {
-                app.connect(id);
+                app.reconnect(id);
             }
         }
-        "quit" => {
-            save_geometry(&desktop_for_menu.window);
-            desktop_for_menu.close();
-        }
+        "quit" => close.call(()),
         _ => {}
     });
 
     // The red button and ⌘W come through here; ⌘Q is the branch above.
-    let desktop_for_close = dioxus::desktop::window();
     use_wry_event_handler(move |event, _| {
         if let TaoEvent::WindowEvent {
             event: WindowEvent::CloseRequested,
             ..
         } = event
         {
-            save_geometry(&desktop_for_close.window);
+            close.call(());
         }
     });
 
     use_future(move || async move {
         let mut keys = document::eval(ARROW_KEYS);
         while let Ok(step) = keys.recv::<String>().await {
-            if app.overlay_open() {
+            if app.overlay_open() || *app.page.peek() != Page::Inspector {
                 continue;
             }
             app.select_adjacent(if step == "next" { 1 } else { -1 });
@@ -311,8 +352,12 @@ fn App() -> Element {
             Notice {}
             div { class: "flex-1 flex min-h-0",
                 Sidebar {}
-                Browser {}
-                Detail {}
+                if *app.page.read() == Page::Gateway {
+                    GatewayHome {}
+                } else {
+                    Browser {}
+                    Detail {}
+                }
             }
             ServerDialog {}
             ImportDialog {}
@@ -368,7 +413,9 @@ fn TitleBar() -> Element {
                 span { class: "text-xs font-medium tracking-wide text-base-content/45", "mcpi" }
             }
             div { class: "relative flex-1 flex items-center justify-center gap-2 bg-base-100",
-                if let Some((name, status)) = current {
+                if *app.page.read() == Page::Gateway {
+                    span { class: "text-xs text-base-content/50", "Gateway" }
+                } else if let Some((name, status)) = current {
                     StatusDot { status }
                     span { class: "text-xs text-base-content/50", "{name}" }
                 }
@@ -458,19 +505,9 @@ fn Notice() -> Element {
     rsx! {
         div { class: "toast-in fixed bottom-4 right-4 z-50 max-w-md {wrap}",
             if message.error {
-                Icon {
-                    icon: LdTriangleAlert,
-                    width: 14,
-                    height: 14,
-                    class: "text-error shrink-0",
-                }
+                oxidt_icons::Icon { name: "warning", size: 14, class: "text-error shrink-0" }
             } else {
-                Icon {
-                    icon: LdCircleCheck,
-                    width: 14,
-                    height: 14,
-                    class: "text-base-content/50 shrink-0",
-                }
+                oxidt_icons::Icon { name: "circle-check", size: 14, class: "text-base-content/50 shrink-0" }
             }
             span { class: "flex-1 selectable", "{message.text}" }
             button {
