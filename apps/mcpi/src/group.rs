@@ -118,6 +118,7 @@ mod tests {
             created_at: Utc::now(),
             last_connected_at: None,
             gateway_enabled: true,
+            gateway_hold: true,
             group_id,
         }
     }
@@ -203,6 +204,7 @@ mod suggestions {
             created_at: Utc::now(),
             last_connected_at: None,
             gateway_enabled: true,
+            gateway_hold: true,
             group_id,
         }
     }
@@ -264,6 +266,7 @@ mod suggestions {
             created_at: Utc::now(),
             last_connected_at: None,
             gateway_enabled: true,
+            gateway_hold: true,
             group_id: None,
         }];
 

@@ -98,6 +98,19 @@ const STEPS: &[&str] = &[
     r#"
     ALTER TABLE servers ADD COLUMN gateway_enabled INTEGER NOT NULL DEFAULT 1;
     "#,
+    // v6 — what the gateway may show agents. `accepted_json` is the contract the
+    // user last accepted, `current_json` the one last seen; the gateway holds the
+    // difference. Separate from `snapshots`, which record history whether or not
+    // anybody read it. `revision` moves with either column.
+    r#"
+    ALTER TABLE servers ADD COLUMN gateway_hold INTEGER NOT NULL DEFAULT 1;
+    CREATE TABLE gateway_reviews (
+        server_id     INTEGER PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+        accepted_json TEXT NOT NULL,
+        current_json  TEXT NOT NULL,
+        revision      INTEGER NOT NULL DEFAULT 0
+    );
+    "#,
 ];
 
 pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
@@ -162,6 +175,7 @@ mod tests {
                 "calls",
                 "collection_steps",
                 "collections",
+                "gateway_reviews",
                 "servers",
                 "settings",
                 "snapshots"

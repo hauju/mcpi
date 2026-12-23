@@ -92,8 +92,8 @@ enum Command {
         #[arg(long)]
         server: Option<String>,
     },
-    /// Serve the saved server library as one MCP gateway with two tools,
-    /// `find_tools` and `call_tool`. Matches tools by keyword on this machine, or
+    /// Serve the saved server library as one MCP gateway with three tools,
+    /// `find_tools`, `call_tool` and `read_skill`. Matches tools by keyword on this machine, or
     /// by meaning with a TypeSafe API key.
     Serve {
         /// Only these saved servers (by name). Default: every dialable one.
@@ -125,6 +125,18 @@ enum Command {
         /// Do not write the JSONL log.
         #[arg(long)]
         no_log: bool,
+        /// The mcpi app's database.
+        #[arg(long)]
+        store: Option<PathBuf>,
+    },
+    /// Show what the gateway holds back: tools, skills and instructions a saved
+    /// server changed or added since you last accepted them.
+    Review {
+        /// Only this saved server (by name). Required with `--accept`.
+        server: Option<String>,
+        /// Accept everything held for the server, as printed under this number.
+        #[arg(long, requires = "server")]
+        accept: Option<i64>,
         /// The mcpi app's database.
         #[arg(long)]
         store: Option<PathBuf>,
@@ -354,6 +366,12 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
                     n.server, n.breaking, n.compatible, n.cosmetic
                 );
             }
+            for r in live.reports.iter().filter(|r| r.held > 0) {
+                eprintln!(
+                    "`{}` has {} held; see `mcpi-cli review`, then restart the gateway",
+                    r.name, r.held
+                );
+            }
             let gateway =
                 mcprouter::Gateway::new(mcpi_cli::serve::shared(live), router, log, notes);
             gateway.log_catalog().await;
@@ -363,6 +381,21 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
                 GatewayTransport::Http => mcprouter::serve::serve_http(gateway, bind).await,
             }
             .map_err(|e| e.to_string())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Review {
+            server,
+            accept,
+            store,
+        } => {
+            let store_path = store.unwrap_or_else(mcpstore::default_path);
+            let store = mcpstore::Store::open(&store_path).map_err(|e| {
+                format!(
+                    "could not open the store at `{}`: {e}",
+                    store_path.display()
+                )
+            })?;
+            print!("{}", mcpi_cli::review(&store, server.as_deref(), accept)?);
             Ok(ExitCode::SUCCESS)
         }
         Command::Stats {

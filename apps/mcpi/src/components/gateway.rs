@@ -5,9 +5,11 @@ use dioxus_free_icons::{
     Icon,
     icons::ld_icons::{LdFolderInput, LdRadio},
 };
+use mcpgateway::holds::{Hold, HoldKind, Review};
 use mcpgateway::{Phase, ServerState};
-use mcpstore::{ServerRow, TransportKind};
+use mcpstore::{ServerId, ServerRow, TransportKind};
 
+use super::diff::Item;
 use crate::gateway::{GatewayState, Page};
 use crate::state::{AppState, Conn, Notice, ServerDraft};
 
@@ -183,6 +185,8 @@ fn GatewayServer(row: ServerRow) -> Element {
     let status = gateway.status.read();
     let report = status.servers.iter().find(|r| r.id == row.id);
     let id = row.id;
+    let held = report.map_or(0, |r| r.held);
+    let mut reviewing = use_signal(|| false);
     let inspect_conn = app.conn(id);
     let (message, color) = if row.transport_kind == TransportKind::WebMcp {
         ("Inspector only".to_string(), "text-base-content/40")
@@ -260,10 +264,18 @@ fn GatewayServer(row: ServerRow) -> Element {
             if needs_auth {
                 button { class: "btn btn-xs btn-outline", onclick: move |_| app.sign_in(id), "Sign in" }
             }
+            if row.transport_kind != TransportKind::WebMcp {
+                button {
+                    class: if held > 0 { "btn btn-xs btn-warning" } else { "btn btn-xs btn-ghost" },
+                    "aria-expanded": "{reviewing}",
+                    onclick: move |_| reviewing.toggle(),
+                    if held > 0 { "Review {held}" } else { "Holds" }
+                }
+            }
             if row.gateway_enabled && status.phase == Phase::Running && !needs_auth {
                 button { class: "btn btn-xs btn-ghost", onclick: move |_| gateway.retry(id), "Reconnect" }
             }
-            button { class: "btn btn-xs btn-ghost", onclick: move |_| app.open_draft(ServerDraft::from_row(&row)), "Configure" }
+            button { class: "btn btn-xs btn-ghost", onclick: { let row = row.clone(); move |_| app.open_draft(ServerDraft::from_row(&row)) }, "Configure" }
             button { class: "btn btn-xs btn-ghost text-base-content/50",
                 onclick: move |_| {
                     let mut page = app.page;
@@ -274,6 +286,83 @@ fn GatewayServer(row: ServerRow) -> Element {
                 "Inspect"
                 oxidt_icons::Icon { name: "relation", size: 12 }
             }
+            if reviewing() {
+                // Keyed on the count, so a change that arrives while this is open is read again.
+                HoldReview { key: "{held}", id, hold: row.gateway_hold }
+            }
+        }
+    }
+}
+
+/// What agents do not get to use until the user has read it.
+#[component]
+fn HoldReview(id: ServerId, hold: bool) -> Element {
+    let app = use_context::<AppState>();
+    let gateway = use_context::<GatewayState>();
+    let mut review = use_signal(|| gateway.review(id));
+    let accept = use_callback(move |holds: Vec<Hold>| {
+        gateway.accept(app, id, review.peek().as_ref(), &holds);
+        review.set(gateway.review(id));
+    });
+    let holds = review
+        .read()
+        .as_ref()
+        .map(Review::holds)
+        .unwrap_or_default();
+    rsx! {
+        div { class: "basis-full min-w-0 space-y-3 pt-2",
+            div { class: "flex flex-wrap items-center gap-3",
+                label { class: "flex flex-1 items-center gap-2 text-xs text-base-content/65",
+                    input { r#type: "checkbox", class: "toggle toggle-xs", checked: hold,
+                        onchange: move |e| {
+                            gateway.set_hold(app, id, e.checked());
+                            review.set(gateway.review(id));
+                        },
+                    }
+                    "Hold new and changed tools, skills and instructions until I accept them"
+                }
+                if holds.len() > 1 {
+                    button { class: "btn btn-xs btn-outline",
+                        onclick: { let holds = holds.clone(); move |_| accept(holds.clone()) },
+                        "Accept all {holds.len()}"
+                    }
+                }
+            }
+            if holds.is_empty() {
+                p { class: "text-xs text-base-content/45", "Nothing is waiting for you." }
+            }
+            for held in holds {
+                div { key: "{held.id}", class: "space-y-1.5",
+                    div { class: "flex items-center gap-3",
+                        p { class: "flex-1 text-xs text-base-content/65", "{hold_message(&held)}" }
+                        button { class: "btn btn-xs btn-outline",
+                            onclick: { let held = held.clone(); move |_| accept(vec![held.clone()]) },
+                            "Accept"
+                        }
+                    }
+                    Item { change: held.change.clone() }
+                    if held.is_new() {
+                        pre { class: "code-block whitespace-pre-wrap break-all max-h-64 overflow-y-auto selectable",
+                            {serde_json::to_string_pretty(&held.current).unwrap_or_default()}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn hold_message(hold: &Hold) -> &'static str {
+    match (hold.kind, hold.is_new()) {
+        (HoldKind::Tool, true) => "New tool. Agents cannot see it yet.",
+        (HoldKind::Tool, false) => {
+            "Changed tool. Agents see the version you accepted and cannot call it."
+        }
+        (HoldKind::Skill, true) => "New skill. Agents cannot see it yet.",
+        (HoldKind::Skill, false) => "Changed skill. Agents cannot read it.",
+        (HoldKind::Instructions, true) => "New server instructions. Agents do not get them yet.",
+        (HoldKind::Instructions, false) => {
+            "Changed server instructions. Agents get the version you accepted."
         }
     }
 }

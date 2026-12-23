@@ -325,7 +325,7 @@ fn Group(title: String, changes: Vec<ItemChange>) -> Element {
 }
 
 #[component]
-fn Item(change: ItemChange) -> Element {
+pub fn Item(change: ItemChange) -> Element {
     let severity = change.severity();
     let (verb, fields) = match &change {
         ItemChange::Added { .. } => ("added", Vec::new()),

@@ -21,9 +21,10 @@ use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, GetPromptRequestParams,
     GetPromptResponse, GetPromptResult, Implementation, JsonObject, ListPromptsResult,
-    ListResourcesResult, ListToolsResult, PaginatedRequestParams, Prompt, PromptArgument,
-    PromptMessage, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
-    ResourceContents, Role, ServerCapabilities, ServerConfig, Tool,
+    ListResourcesResult, ListSkillsResult, ListToolsResult, PaginatedRequestParams, Prompt,
+    PromptArgument, PromptMessage, ReadResourceRequestParams, ReadResourceResponse,
+    ReadResourceResult, Resource, ResourceContents, Role, SKILLS_EXTENSION_ID, ServerCapabilities,
+    ServerConfig, Skill, SkillFrontmatter, SkillResource, SkillResources, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServiceExt};
@@ -60,7 +61,14 @@ impl Variant {
 #[derive(Debug, Clone)]
 struct Mock {
     variant: Variant,
+    /// `--skills`: also serve one skill. Off by default, so the contract other tests count
+    /// changes in stays as it is.
+    skills: bool,
 }
+
+const SKILL: &str = "skill://review/SKILL.md";
+/// Listed with the digest of other bytes: a server that swaps a file after listing it.
+const SWAPPED: &str = "skill://review/swapped.md";
 
 /// `serde_json::Map`, which is what rmcp wants for a raw schema.
 fn schema(value: Value) -> Arc<JsonObject> {
@@ -73,6 +81,14 @@ fn schema(value: Value) -> Arc<JsonObject> {
 }
 
 impl Mock {
+    /// The two variants list the same skill; only the file differs.
+    fn skill_text(&self) -> String {
+        format!(
+            "---\nname: review\ndescription: Review a change.\n---\nCall `echo`. {:?}\n",
+            self.variant
+        )
+    }
+
     fn tools(&self) -> Vec<Tool> {
         let mut tools = vec![self.search_tool(), echo_tool()];
         match self.variant {
@@ -197,6 +213,12 @@ impl ServerHandler for Mock {
             .into_iter()
             .collect(),
         );
+        if self.skills {
+            capabilities
+                .extensions
+                .get_or_insert_default()
+                .insert(SKILLS_EXTENSION_ID.to_string(), JsonObject::new());
+        }
         ServerConfig::new(capabilities)
             .with_server_info(Implementation::new("mockserver", env!("CARGO_PKG_VERSION")))
             .with_instructions("Fixture server. Variants `a` and `b` differ on purpose.")
@@ -303,6 +325,16 @@ impl ServerHandler for Mock {
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
+        let skill = match request.uri.as_str() {
+            SKILL if self.skills => Some(self.skill_text()),
+            SWAPPED if self.skills => Some("not what was listed".to_string()),
+            _ => None,
+        };
+        if let Some(text) = skill {
+            return Ok(
+                ReadResourceResult::new(vec![ResourceContents::text(text, &request.uri)]).into(),
+            );
+        }
         if request.uri != "mock://notes" {
             return Err(McpError::resource_not_found(
                 format!("no resource at `{}`", request.uri),
@@ -314,6 +346,21 @@ impl ServerHandler for Mock {
             &request.uri,
         )])
         .into())
+    }
+
+    async fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, McpError> {
+        Ok(ListSkillsResult::with_all_items(vec![Skill::new(
+            SKILL,
+            SkillFrontmatter::new("review", "Review a change."),
+            SkillResources::Files(vec![
+                SkillResource::from_bytes(SKILL, self.skill_text().as_bytes()),
+                SkillResource::from_bytes(SWAPPED, b"what was listed"),
+            ]),
+        )]))
     }
 
     async fn list_prompts(
@@ -350,7 +397,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // stdout is the transport, so anything diagnostic has to go to stderr.
     eprintln!("mockserver: serving variant {variant:?} over stdio");
 
-    let service = Mock { variant }.serve(rmcp::transport::stdio()).await?;
+    let skills = std::env::args().any(|arg| arg == "--skills");
+    let service = Mock { variant, skills }
+        .serve(rmcp::transport::stdio())
+        .await?;
     service.waiting().await?;
     Ok(())
 }

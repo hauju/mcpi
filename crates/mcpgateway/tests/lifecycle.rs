@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mcpclient::{Handle, Transport};
+use mcpgateway::holds::Review;
 use mcpgateway::{Options, Phase, ServerState, Service, Status};
 use mcpstore::{NewServer, Store, TransportKind};
 use serde_json::json;
@@ -208,6 +209,126 @@ async fn wait_state(service: &Service, id: i64, matches: impl Fn(&ServerState) -
     .expect("server reached expected state");
 }
 
+async fn wait_held(service: &Service, id: i64, held: usize) {
+    let mut status = service.subscribe();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !status.borrow_and_update().servers.iter().any(|s| {
+            s.id == id && s.held == held && matches!(s.state, ServerState::Connected { .. })
+        }) {
+            status.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("server reached its expected holds");
+}
+
+fn accept_all(store: &Store, id: i64) {
+    let review = Review::load(store, id).unwrap().unwrap();
+    assert!(review.accept(store, id, &review.holds()).unwrap());
+}
+
+/// A tool's result as text, and whether it is an error.
+async fn ask(client: &Handle, tool: &str, args: serde_json::Value) -> (String, bool) {
+    let result = client
+        .call_tool(tool, args.as_object().unwrap().clone())
+        .await
+        .unwrap();
+    let text = result
+        .content
+        .iter()
+        .filter_map(|c| Some(c.as_text()?.text.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n---\n");
+    (text, result.is_error == Some(true))
+}
+
+async fn find(client: &Handle, request: &str) -> serde_json::Value {
+    let (text, _) = ask(client, "find_tools", json!({"request": request})).await;
+    serde_json::from_str(&text).unwrap()
+}
+
+const SKILL: &str = "skill://review/SKILL.md";
+
+#[tokio::test]
+async fn changed_tools_and_skills_are_held_until_accepted() {
+    let (store, log) = fixture();
+    let row = store.list_servers().unwrap().remove(0);
+    let config = |variant: &str| {
+        let mut config = row.config.clone();
+        config["args"] = json!(["--variant", variant, "--skills"]);
+        config
+    };
+    store
+        .update_server(row.id, &row.name, &config("a"), None)
+        .unwrap();
+    let service = Service::start(
+        store.clone(),
+        options(log.clone(), "127.0.0.1:0".parse().unwrap()),
+    );
+    let client = client(&service).await;
+
+    // First contact is the baseline: everything works, and the skill comes with its server.
+    let found = find(&client, "search the index").await;
+    assert_eq!(found["tools"][0]["description"], "Search the index.");
+    assert!(found["tools"][0].get("held").is_none());
+    assert_eq!(found["skills"][0]["uri"], SKILL, "{found}");
+    assert!(
+        found["server_instructions"]["fixture"]
+            .as_str()
+            .unwrap()
+            .starts_with("Fixture server.")
+    );
+    let read = json!({"server": "fixture", "uri": SKILL});
+    let (text, error) = ask(&client, "read_skill", read.clone()).await;
+    assert!(!error, "{text}");
+    let (file, note) = text.split_once("\n---\nNote from the gateway").unwrap();
+    assert_eq!(
+        file,
+        "---\nname: review\ndescription: Review a change.\n---\nCall `echo`. A\n"
+    );
+    assert!(note.contains("skill://review/swapped.md"));
+    // Bytes that do not match the accepted digest never reach the agent.
+    let swapped = json!({"server": "fixture", "uri": "skill://review/swapped.md"});
+    let (text, error) = ask(&client, "read_skill", swapped).await;
+    assert!(error && text.starts_with("Withheld"), "{text}");
+    // Only listed skill files, not any resource the server has.
+    let other = json!({"server": "fixture", "uri": "mock://notes"});
+    assert!(ask(&client, "read_skill", other).await.1);
+
+    store
+        .update_server(row.id, &row.name, &config("b"), None)
+        .unwrap();
+    // `search` and the skill changed, `summarize` is new.
+    wait_held(&service, row.id, 3).await;
+    let found = find(&client, "search the index").await;
+    assert_eq!(found["tools"][0]["description"], "Search the index.");
+    assert!(found["tools"][0]["held"].is_string());
+    assert!(found.get("skills").is_none(), "{found}");
+    let search = json!({"name": "search", "arguments": {"query": "x", "index": "y"}});
+    let (text, error) = ask(&client, "call_tool", search.clone()).await;
+    assert!(error && text.starts_with("On hold"), "{text}");
+    let (text, error) = ask(&client, "read_skill", read.clone()).await;
+    assert!(error && text.starts_with("On hold"), "{text}");
+    assert!(!call(&client, "summarize").await);
+    assert!(
+        call(&client, "echo").await,
+        "an unchanged tool keeps working"
+    );
+
+    accept_all(&store, row.id);
+    wait_held(&service, row.id, 0).await;
+    let found = find(&client, "search the index").await;
+    assert_eq!(
+        found["tools"][0]["description"],
+        "Search the index. Now with pagination."
+    );
+    assert!(!ask(&client, "call_tool", search).await.1);
+    assert!(ask(&client, "read_skill", read).await.0.contains("B"));
+    assert!(call(&client, "summarize").await);
+    service.shutdown().await;
+    let _ = std::fs::remove_file(log);
+}
+
 async fn client(service: &Service) -> Handle {
     let status = wait_for(service, Phase::Running).await;
     Handle::connect(&Transport::Http {
@@ -291,8 +412,12 @@ async fn enable_disable_and_edits_apply_to_an_existing_http_client() {
         matches!(s, ServerState::Connected { .. })
     })
     .await;
-    assert!(call(&client, "summarize").await);
+    // Whatever the edited row now points at was never accepted.
+    assert!(!call(&client, "summarize").await);
     assert!(!call(&client, "deprecated_tool").await);
+    accept_all(&store, row.id);
+    wait_held(&service, row.id, 0).await;
+    assert!(call(&client, "summarize").await);
     service.shutdown().await;
     let _ = std::fs::remove_file(log);
 }

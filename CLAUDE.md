@@ -38,8 +38,8 @@ Two claims to keep honest:
     ├── mcpclient/   rmcp 3.x client wrapper → cloneable `Handle`
     ├── mcpstore/    SQLite: servers, snapshots, call history, collections
     ├── mockserver/  Hermetic stdio MCP server fixture, two schema variants
-    ├── mcprouter/   Gateway core: find_tools/call_tool across upstreams, by keyword or TypeSafe Jev
-    ├── mcpgateway/  Local gateway lifecycle shared by the desktop app and CLI
+    ├── mcprouter/   Gateway core: find_tools/call_tool/read_skill across upstreams, by keyword or TypeSafe Jev
+    ├── mcpgateway/  Local gateway lifecycle and holds, shared by the desktop app and CLI
     └── httpguard/   Public-network HTTP policy (DNS-pinned, no proxies) for hosted MCP clients
 ```
 

@@ -3,8 +3,9 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::state::{AppState, Conn, Connected, ContractStatus, Live};
+use crate::state::{AppState, Conn, Connected, ContractStatus, Live, Notice};
 use dioxus::prelude::*;
+use mcpgateway::holds::{Hold, Review};
 use mcpgateway::{Phase, Service, Status};
 use mcpstore::{ServerId, SnapshotOutcome, Store, TransportKind};
 use serde::{Deserialize, Serialize};
@@ -282,6 +283,37 @@ impl GatewayState {
             app.reload_servers();
             app.sync_gateway_inspections();
         });
+    }
+
+    pub fn review(mut self, id: ServerId) -> Option<Review> {
+        match Review::load(&self.store.peek(), id) {
+            Ok(review) => review,
+            Err(e) => {
+                self.error
+                    .set(Some(format!("Could not read what is held: {e}")));
+                None
+            }
+        }
+    }
+
+    /// Accept `holds` as `review` showed them. The running gateway notices by itself.
+    pub fn accept(self, app: AppState, id: ServerId, review: Option<&Review>, holds: &[Hold]) {
+        let Some(review) = review else { return };
+        let mut notice = app.notice;
+        match review.accept(&self.store.peek(), id, holds) {
+            Ok(true) => {}
+            Ok(false) => notice.set(Some(Notice::error(
+                "The server changed again. Read the new version, then accept it.",
+            ))),
+            Err(e) => notice.set(Some(Notice::error(format!("Could not accept: {e}")))),
+        }
+    }
+
+    pub fn set_hold(mut self, app: AppState, id: ServerId, hold: bool) {
+        if let Err(e) = self.store.peek().set_gateway_hold(id, hold) {
+            self.error.set(Some(e.to_string()));
+        }
+        app.reload_servers();
     }
 
     pub fn retry(self, id: ServerId) {

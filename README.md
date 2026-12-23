@@ -252,14 +252,15 @@ MIT. See [LICENSE](LICENSE).
 
 ## The gateway: `mcpi-cli serve`
 
-The saved server library, served as **one** MCP server with two tools. A client (Claude Code,
+The saved server library, served as **one** MCP server. A client (Claude Code,
 Cursor, your own agent) connects to the gateway instead of to every server, and sees
-`find_tools` and `call_tool` instead of every upstream's full tool definitions:
+`find_tools`, `call_tool` and `read_skill` instead of every upstream's full tool definitions:
 
 ```console
 $ mcpi-cli serve                       # stdio, for clients that spawn the gateway
 $ mcpi-cli serve --transport http      # streamable HTTP at /mcp, plus /health
 $ mcpi-cli stats                       # which tools are used, which the router missed
+$ mcpi-cli review                      # what is held because a server changed it
 ```
 
 `find_tools(request)` returns the top matching definitions; `call_tool(name, arguments)` proxies
@@ -269,6 +270,27 @@ meaning. `--api-key ""` keeps it on keywords. Rows are dialled exactly as the ap
 credentials, so a server you signed into in the app works in the gateway — and snapshotted on
 connect, so the contract history keeps flowing. When an upstream's contract moved since the app
 last saw it, `find_tools` says so next to the affected tools.
+
+**Skills and instructions.** With the tools, `find_tools` returns their servers' own instructions
+and the skills they serve (the MCP Skills extension); `read_skill(server, uri)` fetches one file on
+demand. The file is checked against the size and SHA-256 digest you accepted and passed on
+unchanged, with a separate note that its tool names go through `find_tools` and `call_tool`. Skills
+without digests (`"dynamic"`) are left out.
+
+**Holds.** The first contract the gateway sees from a server is the baseline. After that:
+
+| The server… | Agents |
+|---|---|
+| changes a tool | see the version you accepted; calls are refused with the reason |
+| changes a skill | cannot see or read it |
+| changes its instructions | get the version you accepted |
+| adds a tool, a skill or instructions | do not see them |
+
+Accept changes under **Review** in the app's server list, or with `mcpi-cli review`. A change the
+server takes back is released by itself, and you only ever accept what you were shown: if the
+server changed again meanwhile, you are asked to look again. The app can turn holds off per server.
+The app's gateway applies an accept at once; restart `mcpi-cli serve` to pick it up. A change is
+noticed when the gateway connects, not in the middle of a session.
 
 `--expose-direct <tool>` lists a tool alongside the two meta tools for the hot set you call every
 turn; `mcpi-cli stats` reads the gateway's JSONL log (`router.jsonl` beside the store) and

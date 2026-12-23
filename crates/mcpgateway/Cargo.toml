@@ -17,6 +17,7 @@ rmcp = { workspace = true }
 mcpclient = { path = "../mcpclient" }
 mcpstore = { path = "../mcpstore" }
 mcprouter = { path = "../mcprouter" }
+schemadiff = { path = "../schemadiff" }
 
 [dev-dependencies]
 chrono = { workspace = true }

@@ -128,7 +128,10 @@ async fn serves_the_saved_library_as_a_gateway() {
     let tools = gateway.list_tools().await.unwrap();
     let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     names.sort();
-    assert_eq!(names, ["call_tool", "find_tools", "summarize"]);
+    assert_eq!(
+        names,
+        ["call_tool", "find_tools", "read_skill", "summarize"]
+    );
 
     let found = gateway
         .call_tool(
