@@ -93,7 +93,8 @@ enum Command {
         server: Option<String>,
     },
     /// Serve the saved server library as one MCP gateway with two tools,
-    /// `find_tools` and `call_tool`, routed by TypeSafe Jev.
+    /// `find_tools` and `call_tool`. Matches tools by keyword on this machine, or
+    /// by meaning with a TypeSafe API key.
     Serve {
         /// Only these saved servers (by name). Default: every dialable one.
         #[arg(long = "server")]
@@ -104,7 +105,9 @@ enum Command {
         /// Bind address for `--transport http`.
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: SocketAddr,
-        /// TypeSafe API key. Also read from `.env` in the working directory.
+        /// TypeSafe API key, to rank tools by meaning. Sends requests and tool
+        /// descriptions to TypeSafe. Also read from `.env` in the working
+        /// directory; pass an empty value to search by keyword anyway.
         #[arg(long, env = "TYPESAFE_API_KEY", hide_env_values = true)]
         api_key: Option<String>,
         /// Tools (gateway names) to list directly, without a find_tools round trip.
@@ -313,13 +316,17 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
                     store_path.display()
                 )
             })?;
-            let api_key = api_key
-                .or_else(|| mcpi_cli::serve::dotenv_value(mcprouter::jev::API_KEY_ENV))
-                .ok_or(
-                    "no TypeSafe API key: pass --api-key, set TYPESAFE_API_KEY, or put it in .env",
-                )?;
-            let jev = mcprouter::Jev::new(api_key, mcprouter::jev::DEFAULT_MODEL)
-                .map_err(|e| e.to_string())?;
+            let api_key =
+                api_key.or_else(|| mcpi_cli::serve::dotenv_value(mcprouter::jev::API_KEY_ENV));
+            let jev = mcpi_cli::serve::jev(api_key)?;
+            eprintln!(
+                "{}",
+                if jev.is_some() {
+                    "find_tools ranks by meaning: requests and tool descriptions go to TypeSafe"
+                } else {
+                    "find_tools matches keywords on this machine; add a TypeSafe API key to rank by meaning"
+                }
+            );
 
             let live = mcpi_cli::serve::Live::connect(&store, &servers).await?;
             let notes = live.notes.clone();

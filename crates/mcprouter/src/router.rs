@@ -98,8 +98,8 @@ pub enum Verdict {
     Uncertain,
     /// The ranking means what it says.
     Ranked,
-    /// The decision model could not be reached: the list is keyword order, not
-    /// a ranking, and `p` is a share of the keyword score.
+    /// No decision model ranked this, because none is configured or it could not
+    /// be reached: the list is keyword order, and `p` is a share of the keyword score.
     Unranked,
 }
 
@@ -118,8 +118,9 @@ impl Verdict {
             ),
             Verdict::Ranked => None,
             Verdict::Unranked => Some(
-                "The ranking model was unavailable, so these are keyword matches, not a ranking. \
-                 Read the descriptions and pick on the merits.",
+                "These are keyword matches, not a ranking: read the descriptions and pick on the \
+                 merits. If none fits, search again with other words a tool's name or \
+                 description would use.",
             ),
         }
     }
@@ -133,7 +134,7 @@ pub struct Scored {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Routing {
-    /// Every candidate sent to Jev, sorted by descending probability.
+    /// Every candidate considered, sorted by descending probability.
     pub candidates: Vec<Scored>,
     /// Indices into `candidates` that `find_tools` returns.
     pub selected: Vec<usize>,
@@ -152,7 +153,8 @@ pub struct Routing {
 }
 
 pub struct Router {
-    jev: Jev,
+    /// `None` routes by keywords alone and sends nothing anywhere.
+    jev: Option<Jev>,
     settings: RouterSettings,
     bm25: Option<Bm25>,
     onelines: Vec<String>,
@@ -165,19 +167,21 @@ pub struct Router {
 }
 
 impl Router {
-    /// Build a router over `entries`.
+    /// Build a router over `entries`. Without a `jev`, tools are matched by keyword and no
+    /// request leaves the process.
     ///
     /// With an `embedder`, a catalog larger than `settings.shortlist` is embedded here, once,
     /// and the shortlist fuses BM25 with embedding similarity and `memory`. Without one —
     /// or with a catalog small enough to send whole — `memory` is unused and routing is plain
     /// BM25 (or no shortlist at all).
     pub async fn new(
-        jev: Jev,
+        jev: impl Into<Option<Jev>>,
         settings: RouterSettings,
         entries: &[Entry],
         embedder: Option<Arc<dyn Embedder>>,
         memory: Vec<PastRequest>,
     ) -> Self {
+        let jev = jev.into();
         let onelines: Vec<String> = entries
             .iter()
             .map(|e| e.oneline(settings.max_description_chars))
@@ -220,6 +224,11 @@ impl Router {
         }
     }
 
+    /// Whether tools are matched by keyword because no decision model is configured.
+    pub fn keyword_only(&self) -> bool {
+        self.jev.is_none()
+    }
+
     pub fn settings(&self) -> &RouterSettings {
         &self.settings
     }
@@ -246,6 +255,9 @@ impl Router {
         if candidates.is_empty() {
             return Err(Error::NoCandidates);
         }
+        let Some(jev) = &self.jev else {
+            return Ok(self.keyword_order(entries, &request, &candidates, k, retrieval));
+        };
 
         let mut criteria: BTreeMap<String, String> = candidates
             .iter()
@@ -283,8 +295,7 @@ impl Router {
         let started = Instant::now();
         // A decision-model outage must not take discovery down with it: fall back to the
         // keyword order the shortlist already has, and say that it is not a ranking.
-        let answers = match self
-            .jev
+        let answers = match jev
             .system_one(&serde_json::json!({ "request": request }), &questions)
             .await
         {
@@ -366,6 +377,9 @@ impl Router {
     /// order. A catalog small enough to skip the shortlist arrives in catalog order, so it
     /// is sorted by BM25 here; a shortlist keeps its own order, which may carry embedding
     /// and memory votes BM25 alone would lose.
+    ///
+    /// When keywords are all there is, a tool sharing no word with the request is filler in
+    /// catalog order, so it is not selected, and nothing may be.
     fn keyword_order(
         &self,
         entries: &[Entry],
@@ -396,8 +410,13 @@ impl Router {
                 p: if total > 0.0 { of(i) / total } else { 0.0 },
             })
             .collect();
+        let matches = if self.keyword_only() && retrieval.is_none() {
+            candidates.iter().filter(|c| c.p > 0.0).count()
+        } else {
+            candidates.len()
+        };
         Routing {
-            selected: (0..k.min(candidates.len())).collect(),
+            selected: (0..k.min(matches)).collect(),
             candidates,
             flat: true,
             p_none: 0.0,
@@ -740,6 +759,35 @@ mod tests {
                 (stats.embedding, stats.memory, stats.embed_ms),
                 (0, 0, None)
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_model_only_tools_sharing_a_word_are_returned() {
+        let mut entries = catalog();
+        entries.push(entry("draft_email", "write an email without sending it"));
+        for shortlist in [0, SHORTLIST] {
+            let settings = RouterSettings {
+                shortlist,
+                ..RouterSettings::default()
+            };
+            let r = Router::new(None::<Jev>, settings, &entries, None, Vec::new()).await;
+            let names = |routing: &Routing| -> Vec<String> {
+                routing
+                    .selected
+                    .iter()
+                    .map(|&i| routing.candidates[i].key.clone())
+                    .collect()
+            };
+
+            let found = r.route(&entries, "send email", None).await.unwrap();
+            assert_eq!(names(&found), ["send_email", "draft_email"], "{shortlist}");
+            assert_eq!(found.verdict, Verdict::Unranked);
+            assert_eq!(found.input_tokens, 0);
+
+            let nothing = r.route(&entries, "refund invoice", None).await.unwrap();
+            assert!(names(&nothing).is_empty(), "{shortlist}");
+            assert_eq!(nothing.verdict, Verdict::Unranked);
         }
     }
 

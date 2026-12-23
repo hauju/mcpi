@@ -14,12 +14,13 @@ the same classifier.
 ## Using the desktop gateway
 
 1. Add servers or import them from an existing MCP client.
-2. Enter a TypeSafe API key under **Gateway settings** and choose a local port (default `8080`).
+2. Choose a local port under **Gateway settings** (default `8080`). A TypeSafe API key is optional.
 3. Click **Start gateway**, then copy the setup command for Claude Code or configuration for Cursor.
 
-The endpoint is `http://127.0.0.1:8080/mcp`. New TypeSafe keys are saved in macOS Keychain;
-`TYPESAFE_API_KEY` or a working-directory `.env` also works for development. Tool discovery sends
-the request and tool descriptions to TypeSafe. Server OAuth credentials use the same Keychain
+The endpoint is `http://127.0.0.1:8080/mcp`. Without a key, tool search matches keywords on your
+Mac and sends nothing to TypeSafe. With one, it ranks tools by meaning, and each search sends the
+request and tool descriptions to TypeSafe. Keys are saved in macOS Keychain; `TYPESAFE_API_KEY` or a
+working-directory `.env` also works for development. Server OAuth credentials use the same Keychain
 entries as the inspector and CLI.
 
 Keep the app open while using the gateway. Stopping it or closing the app shuts down its listener
@@ -261,9 +262,10 @@ $ mcpi-cli serve --transport http      # streamable HTTP at /mcp, plus /health
 $ mcpi-cli stats                       # which tools are used, which the router missed
 ```
 
-`find_tools(request)` ranks the whole catalog with one TypeSafe Jev `choice` question
-(`TYPESAFE_API_KEY`, or `.env`) and returns the top definitions; `call_tool(name, arguments)`
-proxies verbatim. Rows are dialled exactly as the app dials them — same config, same keychain
+`find_tools(request)` returns the top matching definitions; `call_tool(name, arguments)` proxies
+verbatim. Matching is by keyword, in process, unless there is a TypeSafe key (`--api-key`,
+`TYPESAFE_API_KEY`, or `.env`): then one TypeSafe Jev `choice` question ranks the whole catalog by
+meaning. `--api-key ""` keeps it on keywords. Rows are dialled exactly as the app dials them — same config, same keychain
 credentials, so a server you signed into in the app works in the gateway — and snapshotted on
 connect, so the contract history keeps flowing. When an upstream's contract moved since the app
 last saw it, `find_tools` says so next to the affected tools.

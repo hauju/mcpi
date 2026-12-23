@@ -87,7 +87,7 @@ async fn inspector_borrows_the_gateway_session_and_detaches_without_stopping_it(
         store.clone(),
         mcpgateway::Options {
             bind: "127.0.0.1:0".parse().unwrap(),
-            api_key: "fixture-no-external-requests".into(),
+            api_key: None,
             log: log.clone(),
         },
     ));

@@ -36,7 +36,7 @@ fn fixture() -> (Arc<Store>, PathBuf) {
 fn options(log: PathBuf, bind: SocketAddr) -> Options {
     Options {
         bind,
-        api_key: "test-no-external-requests".into(),
+        api_key: None,
         log,
     }
 }
@@ -104,6 +104,18 @@ async fn http_gateway_calls_tools_and_releases_the_port_on_stop_and_restart() {
         .collect();
     assert!(names.contains(&"find_tools".into()));
     assert!(names.contains(&"call_tool".into()));
+    // No API key: tools are found by keyword.
+    let found = client
+        .call_tool(
+            "find_tools",
+            json!({"request": "echo"}).as_object().unwrap().clone(),
+        )
+        .await
+        .unwrap();
+    let found = found.content[0].as_text().unwrap().text.clone();
+    let found: serde_json::Value = serde_json::from_str(&found).unwrap();
+    assert_eq!(found["tools"][0]["name"], "echo", "{found}");
+    assert_eq!(found["verdict"], "unranked");
     let result = client
         .call_tool(
             "call_tool",

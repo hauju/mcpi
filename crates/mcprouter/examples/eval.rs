@@ -8,8 +8,8 @@
 //! Two arms, because the interesting comparison is not "is the router good" but
 //! "is the model earning its place":
 //!
-//! * `bm25` — the lexical shortlist alone, no model, no API calls, free.
-//! * `jev`  — the shipping router: one choice plus a gate and a compound noul, over the
+//! * `keywords` — the router without a model: BM25, no API calls, free.
+//! * `jev` — the router with one: one choice plus a gate and a compound noul, over the
 //!   whole catalog, a BM25 shortlist, and the hybrid shortlist.
 //!
 //! If the arms tie on a catalog this size, the model is buying `p_none`, the
@@ -17,7 +17,7 @@
 //! anything.
 //!
 //! ```sh
-//! cargo run -p mcprouter --example eval -- golden.json          # bm25 only
+//! cargo run -p mcprouter --example eval -- golden.json          # keywords only
 //! TYPESAFE_API_KEY=… cargo run -p mcprouter --example eval -- golden.json
 //! TYPESAFE_API_KEY=… cargo run -p mcprouter --example eval --features eval-embed -- golden.json
 //! ```
@@ -38,7 +38,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use mcprouter::bm25::Bm25;
 use mcprouter::router::Verdict;
 use mcprouter::{Entry, Jev, Router, RouterSettings};
 use rmcp::model::Tool;
@@ -210,7 +209,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         no_fit_cases
     );
 
-    // --- bm25 -------------------------------------------------------------
+    // --- keywords -------------------------------------------------------------
     // The cumulative cutoff is the knob that decides how many tools a request
     // gets, so a sweep over it is the cheapest experiment there is.
     let mut settings = RouterSettings::default();
@@ -218,24 +217,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings.cumulative = c.parse()?;
         println!("cumulative = {}", settings.cumulative);
     }
-    let onelines: Vec<String> = entries
-        .iter()
-        .map(|e| e.oneline(settings.max_description_chars))
-        .collect();
-    let index = Bm25::new(onelines.iter().map(String::as_str));
-    let mut bm25 = Totals::default();
-    for case in &golden.cases {
-        let ranked: Vec<String> = index
-            .top(&case.request, entries.len())
-            .into_iter()
-            .map(|i| entries[i].key.clone())
-            .collect();
-        let returned: Vec<String> = ranked.iter().take(K).cloned().collect();
-        // Lexical ranking has no opinion about whether anything fits.
-        let s = score(&ranked, &returned, &case.expect, None);
-        accumulate(&mut bm25, case, &s, &returned);
-    }
-    report("bm25 (no model)", &bm25, no_fit_cases);
+    let router = Router::new(None::<Jev>, settings.clone(), &entries, None, Vec::new()).await;
+    run_router(
+        "keywords (no model)",
+        &router,
+        &entries,
+        &golden.cases,
+        no_fit_cases,
+    )
+    .await?;
 
     // --- jev ------------------------------------------------------------
     let Ok(api_key) = std::env::var(mcprouter::jev::API_KEY_ENV) else {
@@ -333,7 +323,9 @@ async fn run_router(
             .iter()
             .map(|&i| routing.candidates[i].key.clone())
             .collect();
-        let flagged = Some(routing.verdict != Verdict::Ranked);
+        // Keyword order has no opinion about whether anything fits.
+        let flagged =
+            (routing.verdict != Verdict::Unranked).then_some(routing.verdict != Verdict::Ranked);
         let s = score(&ranked, &returned, &case.expect, flagged);
         if !case.expect.is_empty() && s.found < case.expect.len() {
             println!(
