@@ -19,7 +19,7 @@ use mcpclient::{Handle, Transport};
 use mcpstore::Store;
 use schemadiff::{Snapshot, SnapshotDiff};
 
-pub mod serve;
+pub use mcpgateway::library as serve;
 
 /// One side of a comparison, as typed on the command line.
 #[derive(Debug, Clone, PartialEq)]

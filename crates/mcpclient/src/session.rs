@@ -561,6 +561,7 @@ async fn run(
     // Consumes the service: from here `done` is its liveness, `session_peer`
     // its dispatch surface (which also carries the peer info).
     let mut done = std::pin::pin!(service.waiting());
+    let mut shutdown_reply = None;
 
     loop {
         let cmd = tokio::select! {
@@ -580,7 +581,7 @@ async fn run(
 
         match cmd {
             Cmd::Shutdown(reply) => {
-                let _ = reply.send(Ok(()));
+                shutdown_reply = Some(reply);
                 break;
             }
             Cmd::ListTools(reply) => {
@@ -663,6 +664,11 @@ async fn run(
     // than leaving an orphan behind; awaiting `done` reaps the service task.
     cancel.cancel();
     let _ = done.await;
+    // A desktop caller may exit its runtime as soon as shutdown returns.
+    // Acknowledge only after the transport and its child have finished.
+    if let Some(reply) = shutdown_reply {
+        let _ = reply.send(Ok(()));
+    }
 }
 
 pub(crate) fn request_error(error: rmcp::service::ServiceError) -> Error {

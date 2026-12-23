@@ -53,6 +53,24 @@ fn servers_round_trip() {
     assert_eq!(row.transport_kind, TransportKind::Stdio);
     assert_eq!(row.config["command"], "mockserver");
     assert!(row.last_connected_at.is_none());
+    assert!(row.gateway_enabled);
+}
+
+#[test]
+fn gateway_exposure_survives_server_edits() {
+    let store = store();
+    let id = store.add_server(stdio_server("Local")).unwrap();
+    store.set_gateway_enabled(id, false).unwrap();
+    store
+        .update_server(id, "Renamed", &json!({"command": "other"}), None)
+        .unwrap();
+    assert!(!store.get_server(id).unwrap().gateway_enabled);
+    store.set_gateway_enabled(id, true).unwrap();
+    assert!(store.get_server(id).unwrap().gateway_enabled);
+    assert!(matches!(
+        store.set_gateway_enabled(404, false),
+        Err(Error::UnknownServer(404))
+    ));
 }
 
 #[test]

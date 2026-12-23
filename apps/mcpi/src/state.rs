@@ -506,6 +506,8 @@ impl Notice {
 /// would force a manual clone at every call site.
 #[derive(Clone, Copy)]
 pub struct AppState {
+    pub gateway: crate::gateway::GatewayState,
+    pub page: Signal<crate::gateway::Page>,
     store: Signal<Arc<Store>>,
     pub servers: Signal<Vec<ServerRow>>,
     pub conns: Signal<HashMap<ServerId, Conn>>,
@@ -600,8 +602,10 @@ const CONSOLE_LIMIT: usize = 1000;
 const SNAPSHOT_LIMIT: usize = 20;
 
 impl AppState {
-    pub fn new(store: Arc<Store>) -> Self {
+    pub fn new(store: Arc<Store>, gateway: crate::gateway::GatewayState) -> Self {
         Self {
+            gateway,
+            page: Signal::new(crate::gateway::Page::Gateway),
             store: Signal::new(store),
             servers: Signal::new(Vec::new()),
             conns: Signal::new(HashMap::new()),
@@ -665,12 +669,14 @@ impl AppState {
         }
     }
 
-    fn set_conn(&self, id: ServerId, state: Conn) {
+    pub(crate) fn set_conn(&self, id: ServerId, state: Conn) {
         let mut conns = self.conns;
         conns.write().insert(id, state);
     }
 
     pub fn select_server(&self, id: ServerId) {
+        let mut page = self.page;
+        page.set(crate::gateway::Page::Inspector);
         let mut selected = self.selected_server;
         selected.set(Some(id));
         // The previous selection named an item on a different server.
@@ -1022,8 +1028,19 @@ impl AppState {
     }
 
     pub fn connect(&self, id: ServerId) {
+        if self.inspect_gateway(id) {
+            return;
+        }
+        if matches!(self.conn(id), Conn::Connecting) {
+            return;
+        }
+        let previous = self.conn(id).connected().and_then(|c| c.session().cloned());
+        self.set_conn(id, Conn::Connecting);
         let app = *self;
         spawn(async move {
+            if let Some(handle) = previous {
+                let _ = off_scheduler(async move { handle.shutdown().await }).await;
+            }
             // Every `.await` on IO below goes through `off_scheduler`; see its
             // documentation for why, and never add a bare one.
             let row = match app.store().get_server(id) {
@@ -1294,7 +1311,7 @@ impl AppState {
     ///
     /// This is the product's own headline scenario happening live — a contract
     /// change with the app watching must not wait for a manual reconnect.
-    fn watch_contract(
+    pub(crate) fn watch_contract(
         &self,
         id: ServerId,
         session: Handle,
@@ -1329,7 +1346,9 @@ impl AppState {
                         Event::ToolListChanged
                         | Event::ResourceListChanged
                         | Event::PromptListChanged,
-                    ) => app.refresh_contract(id),
+                    ) => {
+                        app.refresh_contract(id);
+                    }
                     // The transport died underneath the session. Without this,
                     // a green dot keeps promising a connection that is gone,
                     // and the user only learns when the next call fails.
@@ -1378,7 +1397,7 @@ impl AppState {
     }
 
     /// Re-snapshot a live session and fold the result into its `Conn`.
-    fn refresh_contract(&self, id: ServerId) {
+    pub(crate) fn refresh_contract(&self, id: ServerId) -> dioxus::core::Task {
         let app = *self;
         spawn(async move {
             let Some(connected) = app.conn(id).connected().cloned() else {
@@ -1390,6 +1409,7 @@ impl AppState {
             };
 
             let snapshot = {
+                let handle = handle.clone();
                 match off_scheduler(async move { handle.snapshot().await }).await {
                     Ok(Ok(snapshot)) => snapshot,
                     // The session is dying; its conn state will say so through
@@ -1397,6 +1417,17 @@ impl AppState {
                     _ => return,
                 }
             };
+
+            // A refresh from an old session must not overwrite a newer
+            // connection or record a stale contract after a reconnect.
+            if !app
+                .conn(id)
+                .connected()
+                .and_then(|c| c.session())
+                .is_some_and(|current| current.same_session(&handle))
+            {
+                return;
+            }
 
             app.note_unread_skills(&snapshot);
             let status = match app.store().record_snapshot(id, &snapshot) {
@@ -1415,11 +1446,6 @@ impl AppState {
                 }
             };
 
-            // A disconnect may have raced the refresh; do not resurrect a
-            // session the user just closed.
-            if app.conn(id).connected().is_none() {
-                return;
-            }
             app.set_conn(
                 id,
                 Conn::Connected(Box::new(Connected {
@@ -1431,7 +1457,7 @@ impl AppState {
             );
             app.reload_servers();
             app.reload_snapshots();
-        });
+        })
     }
 
     /// Run the OAuth flow for a server, then connect.
@@ -1471,7 +1497,10 @@ impl AppState {
             match outcome {
                 // The credentials are in the keychain now, so the ordinary
                 // connect path will find them.
-                Ok(()) => app.connect(id),
+                Ok(()) => {
+                    app.set_conn(id, Conn::Disconnected);
+                    app.reconnect(id);
+                }
                 Err(e) => app.set_conn(id, Conn::Failed(e.to_string())),
             }
         });
@@ -1490,10 +1519,18 @@ impl AppState {
                 ))));
             }
             app.disconnect(id);
+            if app.gateway_owns(id) {
+                app.gateway.retry(id);
+            }
         });
     }
 
     pub fn disconnect(&self, id: ServerId) {
+        let mut inspecting = self.gateway.inspecting;
+        if inspecting.write().remove(&id) {
+            self.set_conn(id, Conn::Disconnected);
+            return;
+        }
         let app = *self;
         spawn(async move {
             if let Some(handle) = app.conn(id).connected().and_then(|c| c.session().cloned()) {
@@ -1547,7 +1584,9 @@ impl AppState {
             Ok(id) => {
                 draft_signal.set(None);
                 self.reload_servers();
-                self.select_server(id);
+                if *self.page.peek() == crate::gateway::Page::Inspector {
+                    self.select_server(id);
+                }
             }
             Err(e) => {
                 if let Some(d) = draft_signal.write().as_mut() {
@@ -1603,7 +1642,9 @@ impl AppState {
 
         if added > 0 {
             self.reload_servers();
-            if let Some(id) = last {
+            if let Some(id) = last
+                && *self.page.peek() == crate::gateway::Page::Inspector
+            {
                 self.select_server(id);
             }
         }
@@ -1612,7 +1653,7 @@ impl AppState {
 
     /// Start a server's console over, seeded with whatever the handshake
     /// produced before anything could subscribe.
-    fn reset_console(&self, id: ServerId, backlog: &[Event]) {
+    pub(crate) fn reset_console(&self, id: ServerId, backlog: &[Event]) {
         let seeded: Vec<ConsoleLine> = backlog.iter().map(ConsoleLine::from_event).collect();
         let mut console = self.console;
         console.write().insert(id, seeded);

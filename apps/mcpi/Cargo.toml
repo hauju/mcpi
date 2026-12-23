@@ -1,6 +1,6 @@
 [package]
 name = "mcpi"
-description = "Native MCP inspector: connect, browse, call, replay, and diff MCP servers."
+description = "A local MCP gateway with server configuration and inspection."
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -9,6 +9,7 @@ homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
+oxidt-icons = { version = "0.1", features = ["dioxus"] }
 dioxus = { version = "0.7.9", features = ["desktop", "router"] }
 dioxus-free-icons = { version = "0.10.0", features = ["lucide"] }
 
@@ -27,6 +28,8 @@ arboard = { version = "3", default-features = false }
 
 mcpclient = { path = "../../crates/mcpclient" }
 mcpstore = { path = "../../crates/mcpstore" }
+mcpgateway = { path = "../../crates/mcpgateway" }
+keyring = { version = "3", features = ["apple-native"] }
 schemadiff = { path = "../../crates/schemadiff" }
 webprobe = { path = "../../crates/webprobe" }
 url = "2.5"

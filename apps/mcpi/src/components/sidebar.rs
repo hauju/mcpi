@@ -2,13 +2,12 @@
 
 use dioxus::prelude::*;
 use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::{
-    LdFolderInput, LdKeyRound, LdPencil, LdPlay, LdPlus, LdServer, LdSquare,
-};
+use dioxus_free_icons::icons::ld_icons::{LdFolderInput, LdPlay, LdRadio, LdScanSearch};
 use mcpstore::{ServerRow, TransportKind};
 
 use crate::components::collections::Collections;
 use crate::components::history::History;
+use crate::gateway::{GatewayState, Page};
 use crate::group::{self, Group};
 use crate::state::{AppState, Conn, ServerDraft, Status};
 
@@ -17,11 +16,31 @@ pub fn Sidebar() -> Element {
     let app = use_context::<AppState>();
     let servers = app.servers;
     let mut import_open = app.import_open;
+    let mut page = app.page;
+    let gateway = use_context::<GatewayState>();
+    let inspecting = *page.read() == Page::Inspector;
 
     rsx! {
         // The rail sits one shade below both work surfaces so the three panes
         // read as library → contract → item, left to right.
         aside { class: "w-64 shrink-0 flex flex-col border-r border-base-300/70 bg-well",
+            nav { class: "py-3 border-b border-base-300/60 space-y-1", "aria-label": "Workspace",
+                button { class: if inspecting { "row" } else { "row row-active" },
+                    onclick: move |_| page.set(Page::Gateway),
+                    Icon { icon: LdRadio, width: 16, height: 16 }
+                    span { class: "flex-1", "Gateway" }
+                    if gateway.status.read().phase == mcpgateway::Phase::Running {
+                        span { class: "size-1.5 rounded-full bg-success", title: "Running" }
+                    }
+                }
+                button { class: if inspecting { "row row-active" } else { "row" },
+                    onclick: move |_| page.set(Page::Inspector),
+                    Icon { icon: LdScanSearch, width: 16, height: 16 }
+                    "Inspector"
+                }
+            }
+
+            if inspecting {
             header { class: "flex items-center px-3 py-2 border-b border-base-300/60",
                 h1 { class: "section-label flex-1", "Servers" }
                 button {
@@ -34,7 +53,7 @@ pub fn Sidebar() -> Element {
                     class: "btn btn-ghost btn-xs btn-square text-base-content/50 hover:text-base-content",
                     title: "Add server",
                     onclick: move |_| app.open_draft(ServerDraft::default()),
-                    Icon { icon: LdPlus, width: 13, height: 13 }
+                    oxidt_icons::Icon { name: "add", size: 13 }
                 }
             }
 
@@ -54,6 +73,13 @@ pub fn Sidebar() -> Element {
 
             History {}
             Collections {}
+            } else {
+                div { class: "flex-1" }
+                div { class: "px-4 py-4 border-t border-base-300/60 text-xs text-base-content/35",
+                    "mcpi "
+                    span { class: "font-mono", {env!("CARGO_PKG_VERSION")} }
+                }
+            }
         }
     }
 }
@@ -67,12 +93,7 @@ fn EmptyLibrary() -> Element {
 
     rsx! {
         div { class: "flex flex-col items-center gap-1.5 px-4 py-10 text-center",
-            Icon {
-                icon: LdServer,
-                width: 20,
-                height: 20,
-                class: "mb-1 text-base-content/25",
-            }
+            oxidt_icons::Icon { name: "server", size: 20, class: "mb-1 text-base-content/25" }
             p { class: "text-sm text-base-content/70", "No servers yet" }
             p { class: "text-xs text-base-content/40 leading-relaxed",
                 "Add a local command or a remote URL to start inspecting."
@@ -242,9 +263,9 @@ fn ServerActions(server: ServerRow) -> Element {
                 Conn::Connected(_) => rsx! {
                     button {
                         class: "btn btn-ghost btn-xs btn-square text-base-content/40 group-hover:text-base-content/70 hover:text-base-content",
-                        title: "Disconnect",
+                        title: if app.gateway.inspecting.read().contains(&id) { "Close inspection (gateway stays connected)" } else { "Disconnect" },
                         onclick: move |_| app.disconnect(id),
-                        Icon { icon: LdSquare, width: 12, height: 12 }
+                        oxidt_icons::Icon { name: "unchecked", size: 12 }
                     }
                 },
                 Conn::Connecting | Conn::Authorizing => rsx! {
@@ -257,7 +278,7 @@ fn ServerActions(server: ServerRow) -> Element {
                         class: "btn btn-ghost btn-xs btn-square text-info/70 hover:text-info",
                         title: "Sign in to this server",
                         onclick: move |_| app.sign_in(id),
-                        Icon { icon: LdKeyRound, width: 13, height: 13 }
+                        oxidt_icons::Icon { name: "key", size: 13 }
                     }
                 },
                 _ => rsx! {
@@ -276,7 +297,7 @@ fn ServerActions(server: ServerRow) -> Element {
                     let server = server.clone();
                     move |_| app.open_draft(ServerDraft::from_row(&server))
                 },
-                Icon { icon: LdPencil, width: 12, height: 12 }
+                oxidt_icons::Icon { name: "edit", size: 12 }
             }
         }
     }
