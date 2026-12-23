@@ -3,11 +3,11 @@ version = 1
 image = "rust:1.99.0-trixie"
 timeout_minutes = 60
 
-# The image ships its own Rust; rust-toolchain.toml pins 1.97.1 without
+# The image ships its own Rust; rust-toolchain.toml pins 1.99.0 without
 # components, so install that toolchain with rustfmt and clippy.
 [[job.steps]]
 name = "Setup"
-run = "rustup toolchain install 1.97.1 --profile minimal -c rustfmt -c clippy"
+run = "rustup toolchain install 1.99.0 --profile minimal -c rustfmt -c clippy"
 
 [[job.steps]]
 name = "Format"

@@ -19,7 +19,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.0
           components: rustfmt
 
       - uses: Swatinem/rust-cache@v2
@@ -44,7 +44,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.0
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
@@ -76,7 +76,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.99.0
           components: clippy
 
       - uses: Swatinem/rust-cache@v2

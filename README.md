@@ -200,7 +200,7 @@ cargo install --path apps/mcpi-cli          # the CLI
 dx serve --package mcpi --platform desktop  # the desktop app (needs `cargo binstall dioxus-cli`)
 ```
 
-Requires Rust 1.97.1 (pinned in `rust-toolchain.toml`) and, for the app's stylesheet, `bun install`.
+Requires Rust 1.99.0 (pinned in `rust-toolchain.toml`) and, for the app's stylesheet, `bun install`.
 
 The desktop app drives the system WebView via wry/tao. "Native" here means a Rust binary with no
 Node and no bundled browser — not AppKit widgets.
